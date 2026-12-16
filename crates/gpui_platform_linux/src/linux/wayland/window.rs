@@ -106,6 +106,9 @@ struct InProgressConfigure {
 }
 
 pub struct WaylandWindowState {
+    /// breve: a layer surface was resized and no buffer of the new size has gone out yet, so
+    /// nothing else may commit: the size would apply around the old buffer.
+    awaiting_buffer: bool,
     surface_state: WaylandSurfaceState,
     parent: Option<WaylandWindowStatePtr>,
     /// Child surfaces mapped to whether they block this window's input (dialogs
@@ -623,6 +626,7 @@ impl WaylandWindowState {
             app_id: options.app_id,
             kde_blur: None,
             background_effects: None,
+            awaiting_buffer: false,
             viewport,
             globals,
             outputs: FxHashMap::default(),
@@ -1587,6 +1591,24 @@ impl WaylandWindowStatePtr {
         self.set_size_and_scale(Some(size), None);
     }
 
+    /// breve: what `set_size_and_scale` does for a new size, without the resize callback.
+    fn resize_drawable(&self, size: Size<Pixels>) {
+        let mut state = self.state.borrow_mut();
+        if size == state.bounds.size {
+            return;
+        }
+        state.bounds.size = size;
+        state.awaiting_buffer = true;
+        let device_bounds = state.bounds.to_device_pixels(state.scale);
+        if let Some(renderer) = &mut state.renderer {
+            renderer.update_drawable_size(device_bounds.size);
+        }
+        if let Some(viewport) = &state.viewport {
+            viewport.set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
+        }
+        update_window(state);
+    }
+
     pub fn rescale(&self, scale: f32) {
         self.set_size_and_scale(None, Some(scale));
     }
@@ -1795,10 +1817,16 @@ impl PlatformWindow for WaylandWindow {
         let state = self.borrow();
 
         if let Some(layer_surface) = state.surface_state.layer_surface() {
-            let size = layer_shell_protocol_size(size);
-            layer_surface.set_size(size.width, size.height);
-            // Wait for configure before changing the drawable size.
-            state.surface.commit();
+            let protocol_size = layer_shell_protocol_size(size);
+            layer_surface.set_size(protocol_size.width, protocol_size.height);
+            // breve: the new size goes out with the first buffer drawn at it, rather than in a
+            // commit of its own. A compositor places the surface by its requested size at once,
+            // so committing it alone shows the old buffer at the new box's left edge for a frame
+            // (a centred notch growing jumps left). The configure that follows asks for the same
+            // size and changes nothing. The caller is inside a window update, where the resize
+            // callback can't reach the window: it calls `Window::bounds_changed` itself.
+            drop(state);
+            self.0.resize_drawable(size);
             return;
         }
 
@@ -2101,6 +2129,7 @@ impl PlatformWindow for WaylandWindow {
             state.pending_frame_callback = Some(callback);
         }
         if renderer.draw(scene) {
+            state.awaiting_buffer = false;
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
         } else {
@@ -2217,7 +2246,10 @@ impl PlatformWindow for WaylandWindow {
         // Commit so the new input region applies immediately. Otherwise it
         // waits for the next frame, which could be the very click we want to
         // allow passing through.
-        state.surface.commit();
+        // breve: unless a resize waits for its buffer; the region goes out with it.
+        if !state.awaiting_buffer {
+            state.surface.commit();
+        }
     }
 
     fn window_decorations(&self) -> Decorations {
