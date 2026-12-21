@@ -1768,8 +1768,13 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                 {
                     output.release();
                 }
+                // breve: layer surfaces left without an output may have another to go to.
+                let windows = state.windows.values().cloned().collect::<Vec<_>>();
+                drop(state);
+                for window in windows {
+                    window.outputs_changed();
+                }
                 if was_complete {
-                    drop(state);
                     this.report_displays_changed();
                 }
             }
@@ -1909,6 +1914,8 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
                 drop(state);
                 for window in windows {
                     window.handle_output_changed(&id, &complete);
+                    // breve: as in `global_remove`.
+                    window.outputs_changed();
                 }
                 this.report_displays_changed();
             }
