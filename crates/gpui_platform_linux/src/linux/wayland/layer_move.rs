@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::rc::Rc;
 
 use gpui::{Bounds, MouseButton, Pixels, Point, point, px};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
@@ -44,12 +45,15 @@ pub fn place(surface: *mut c_void, origin: Point<Pixels>) {
 
 /// Where the pointer is, while a layer surface of this app has it.
 pub fn pointer() -> Option<Point<Pixels>> {
-    let client = CLIENT.with_borrow(|client| client.as_ref()?.try_get_client())?;
-    client.try_borrow().ok()?.pointer_on_output()
+    client()?.try_borrow().ok()?.pointer_on_output()
 }
 
-fn window(surface: *mut c_void) -> Option<WaylandWindowStatePtr> {
-    let client = CLIENT.with_borrow(|client| client.as_ref()?.try_get_client())?;
+pub(super) fn client() -> Option<Rc<RefCell<WaylandClientState>>> {
+    CLIENT.with_borrow(|client| client.as_ref()?.try_get_client())
+}
+
+pub(super) fn window(surface: *mut c_void) -> Option<WaylandWindowStatePtr> {
+    let client = client()?;
     let state = client.try_borrow().ok()?;
     (state.windows.values())
         .find(|window| window.surface().id().as_ptr().cast() == surface)

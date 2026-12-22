@@ -2,6 +2,6 @@
 mod linux;
 
 pub use linux::{current_platform, hide_pointer, linux_platform};
-/// breve: placing and dragging layer surfaces.
+/// breve: placing and dragging layer surfaces, and giving them the keyboard.
 #[cfg(feature = "wayland")]
-pub use linux::layer_move;
+pub use linux::{layer_keyboard, layer_move};

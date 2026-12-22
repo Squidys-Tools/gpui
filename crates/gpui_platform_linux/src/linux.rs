@@ -24,7 +24,7 @@ pub(crate) use platform::*;
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub(crate) use text_system::*;
 #[cfg(feature = "wayland")]
-pub use wayland::layer_move;
+pub use wayland::{layer_keyboard, layer_move};
 #[cfg(feature = "wayland")]
 pub(crate) use wayland::*;
 #[cfg(feature = "x11")]
