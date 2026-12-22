@@ -334,7 +334,7 @@ fn removing_a_tile_frees_its_space_for_reuse() -> Result<()> {
     let renderer = headless_renderer()?;
     let atlas = renderer.sprite_atlas();
     let small = device_size(64, 64);
-    let medium = device_size(500, 500);
+    let medium = device_size(250, 250);
 
     let keeper = insert_blank_image(&*atlas, 1, small)?;
     let removed = insert_blank_image(&*atlas, 2, medium)?;

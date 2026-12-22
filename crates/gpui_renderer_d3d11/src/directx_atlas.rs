@@ -16,9 +16,11 @@ use gpui::{
     AtlasTextureList, AtlasTile, Bounds, DevicePixels, PlatformAtlas, Point, Size,
 };
 
+// breve: 512, not 1024. Every window has atlases of its own, 4 MB each for pictures at 1024, and
+// breve's windows are small. No smaller than DEDICATED_TEXTURE_THRESHOLD, the largest tile packed.
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-    width: DevicePixels(1024),
-    height: DevicePixels(1024),
+    width: DevicePixels(512),
+    height: DevicePixels(512),
 };
 
 const MAX_ATLAS_SIZE: Size<DevicePixels> = Size {
