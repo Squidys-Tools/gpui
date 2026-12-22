@@ -259,6 +259,8 @@ pub struct X11WindowState {
     parent: Option<X11WindowStatePtr>,
     children: FxHashSet<xproto::Window>,
     client: X11ClientStatePtr,
+    /// breve: made as a popup, which breve places itself.
+    override_redirect: bool,
     executor: ForegroundExecutor,
     atoms: XcbAtoms,
     x_root_window: xproto::Window,
@@ -833,6 +835,7 @@ impl X11WindowState {
                 parent,
                 children: FxHashSet::default(),
                 client,
+                override_redirect: params.kind == WindowKind::PopUp,
                 executor,
                 display,
                 x_root_window: visual_set.root,
@@ -1011,6 +1014,23 @@ impl X11Window {
                 (f32::from(position.y) * state.scale_factor) as i16,
             ),
         )
+    }
+
+    /// breve: have the client move the window with the pointer while the left button stays down.
+    fn start_popup_drag(&self) -> anyhow::Result<()> {
+        let pointer = get_reply(
+            || "X11 QueryPointer before a popup's move failed.",
+            self.0.xcb.query_pointer(self.0.x_window),
+        )?;
+        if !pointer.mask.contains(xproto::KeyButMask::BUTTON1) {
+            return Ok(());
+        }
+        let client = self.0.state.borrow().client.get_client();
+        if let Some(client) = client {
+            let grip = Point::new(i32::from(pointer.win_x), i32::from(pointer.win_y));
+            client.0.borrow_mut().popup_drag = Some((self.0.x_window, grip));
+        }
+        Ok(())
     }
 
     fn send_moveresize(&self, flag: u32) -> anyhow::Result<()> {
@@ -1860,6 +1880,11 @@ impl PlatformWindow for X11Window {
     }
 
     fn start_window_move(&self) {
+        // breve: no window manager moves an override-redirect window.
+        if self.0.state.borrow().override_redirect {
+            self.start_popup_drag().log_err();
+            return;
+        }
         const MOVERESIZE_MOVE: u32 = 8;
         self.send_moveresize(MOVERESIZE_MOVE).log_err();
     }

@@ -105,6 +105,10 @@ struct InProgressConfigure {
     tiling: Tiling,
 }
 
+/// breve: how far inside its output a layer surface must reach to be surely in sight. Positions are
+/// from the usable area, which the panels at the output's edges push in by an amount not told.
+const SURELY_IN_SIGHT: Pixels = px(100.0);
+
 pub struct WaylandWindowState {
     /// breve: a layer surface was resized and no buffer of the new size has gone out yet, so
     /// nothing else may commit: the size would apply around the old buffer.
@@ -384,10 +388,10 @@ impl WaylandSurfaceState {
 
         if let Some(margin) = options.margin {
             layer_surface.set_margin(
-                f32::from(margin.0) as i32,
-                f32::from(margin.1) as i32,
-                f32::from(margin.2) as i32,
-                f32::from(margin.3) as i32,
+                f32::from(margin.0).round() as i32,
+                f32::from(margin.1).round() as i32,
+                f32::from(margin.2).round() as i32,
+                f32::from(margin.3).round() as i32,
             )
         }
 
@@ -582,6 +586,69 @@ pub struct WaylandWindowStatePtr {
 }
 
 impl WaylandWindowState {
+    /// breve: where a layer surface is on its output, from its anchor and margin.
+    fn layer_bounds(&self) -> Option<Bounds<Pixels>> {
+        let output = self.output().map(|output| output.size);
+        let WaylandSurfaceState::LayerShell(layer) = &self.surface_state else {
+            return None;
+        };
+        let size = self.bounds.size;
+        let zero = px(0.0);
+        let (top, right, bottom, left) = layer.options.margin.unwrap_or((zero, zero, zero, zero));
+        let axis = |start: bool, end: bool, before, after, length: Pixels, output: Option<Pixels>| {
+            if start && !end {
+                return Some(before);
+            }
+            let room = output? - length;
+            Some(if end && !start {
+                room - after
+            } else {
+                room / 2.0 + (before - after) / 2.0
+            })
+        };
+        let anchored = |edge| layer.anchor.contains(edge);
+        let x = axis(
+            anchored(Anchor::LEFT),
+            anchored(Anchor::RIGHT),
+            left,
+            right,
+            size.width,
+            output.map(|output| output.width),
+        )?;
+        let y = axis(
+            anchored(Anchor::TOP),
+            anchored(Anchor::BOTTOM),
+            top,
+            bottom,
+            size.height,
+            output.map(|output| output.height),
+        )?;
+        Some(Bounds::new(Point::new(x, y), size))
+    }
+
+    /// breve: the output this window is on, sized in the window's own logical pixels.
+    fn output(&self) -> Option<Bounds<Pixels>> {
+        let (_, output) = (self.display.clone()).or_else(|| self.client.sole_output())?;
+        Some(Bounds::new(
+            output.bounds.to_pixels(output.scale as f32).origin,
+            output.bounds.to_pixels(self.scale).size,
+        ))
+    }
+
+    /// breve: whether a layer surface may be past its output's edge, where a compositor holds back
+    /// its frame callbacks. Waiting for one would leave it there for good: only a frame moves it.
+    fn may_be_out_of_sight(&self) -> bool {
+        self.layer_bounds().zip(self.output()).is_some_and(|(bounds, output)| {
+            let WaylandSurfaceState::LayerShell(layer) = &self.surface_state else {
+                return false;
+            };
+            layer.anchor == Anchor::TOP | Anchor::LEFT
+                && !Bounds::new(Point::default(), output.size)
+                    .inset(SURELY_IN_SIGHT)
+                    .intersects(&bounds)
+        })
+    }
+
     pub(crate) fn new(
         handle: AnyWindowHandle,
         surface: wl_surface::WlSurface,
@@ -1401,6 +1468,10 @@ impl WaylandWindowStatePtr {
                     Some(size(px(width as f32), px(height as f32)))
                 };
 
+                // breve: sent before the resize still waiting for its buffer, so about the old size.
+                let is_stale = self.is_configured() && self.state.borrow().awaiting_buffer;
+                let size = size.filter(|_| !is_stale);
+
                 let mut state = self.state.borrow_mut();
                 state.in_progress_configure = Some(InProgressConfigure {
                     size,
@@ -1428,6 +1499,51 @@ impl WaylandWindowStatePtr {
                 false
             }
             _ => false,
+        }
+    }
+
+    /// breve: where a layer surface is on its output.
+    pub(super) fn layer_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.state.borrow().layer_bounds()
+    }
+
+    /// breve: the output this window is on, and the scale it draws at.
+    pub(super) fn output(&self) -> Option<(Bounds<Pixels>, f32)> {
+        let state = self.state.borrow();
+        Some((state.output()?, state.scale))
+    }
+
+    /// breve: move a layer surface anchored to the top left. False if it can't be, or is there.
+    pub(super) fn place_layer(&self, origin: Point<Pixels>) -> bool {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state else {
+            return false;
+        };
+        let zero = px(0.0);
+        let margin = Some((origin.y, zero, zero, origin.x));
+        if layer.anchor != Anchor::TOP | Anchor::LEFT || layer.options.margin == margin {
+            return false;
+        }
+        layer.options.margin = margin;
+        let whole = |v: Pixels| f32::from(v).round() as i32;
+        (layer.layer_surface).set_margin(whole(origin.y), 0, 0, whole(origin.x));
+        if !state.awaiting_buffer {
+            state.surface.commit();
+        }
+        if state.may_be_out_of_sight() && self.frame_loop.get() == FrameLoop::AwaitingCallback {
+            self.frame_loop.set(FrameLoop::RetryScheduled);
+            state.client.schedule_frame_retry(&state.surface.id());
+        }
+        true
+    }
+
+    /// breve: tell GPUI, outside a window update, that the window is somewhere else.
+    pub(super) fn notify_moved(&self) {
+        let callback = self.callbacks.borrow_mut().moved.take();
+        if let Some(mut fun) = callback {
+            fun();
+            self.callbacks.borrow_mut().moved = Some(fun);
         }
     }
 
@@ -1675,7 +1791,9 @@ impl WaylandWindowStatePtr {
             renderer.update_drawable_size(device_bounds.size);
         }
         if let Some(viewport) = &state.viewport {
-            viewport.set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
+            // Below one logical pixel (one physical at a scale over 1) is a protocol error.
+            let destination = layer_shell_protocol_size(size).map(|side| side.max(1) as i32);
+            viewport.set_destination(destination.width, destination.height);
         }
         update_window(state);
     }
@@ -2172,6 +2290,7 @@ impl PlatformWindow for WaylandWindow {
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
         let state = &mut *state;
+        let out_of_sight = state.may_be_out_of_sight();
         let Some(renderer) = &mut state.renderer else {
             return;
         };
@@ -2207,7 +2326,10 @@ impl PlatformWindow for WaylandWindow {
         if renderer.draw(scene) {
             state.awaiting_buffer = false;
             state.presentation = PresentationState::Presented;
-            self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            // breve: out of sight, `complete_frame` paces it by the retry timer instead.
+            if !out_of_sight {
+                self.0.frame_loop.set(FrameLoop::AwaitingCallback);
+            }
         } else {
             state.presentation = state.presentation.failed();
             self.0.frame_loop.set(FrameLoop::PresentationFailed);
@@ -2249,6 +2371,11 @@ impl PlatformWindow for WaylandWindow {
         let serial = state.client.get_serial(SerialKind::MousePress);
         if let Some(toplevel) = state.surface_state.toplevel() {
             toplevel._move(&state.globals.seat, serial.as_raw());
+        } else if state.surface_state.layer_surface().is_some() {
+            // breve: a layer surface has no move of the compositor's.
+            let client = state.client.get_client();
+            drop(state);
+            client.borrow_mut().start_layer_drag(self.0.clone());
         }
     }
 
