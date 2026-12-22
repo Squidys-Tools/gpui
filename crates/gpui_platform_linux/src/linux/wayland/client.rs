@@ -91,7 +91,7 @@ use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
     keystroke_from_xkb, keystroke_underlying_dead_key, modifiers_from_xkb, new_xkb_context,
-    open_uri_internal, read_fd_with_timeout, reveal_path_internal,
+    open_uri_internal, pointer_hidden, read_fd_with_timeout, reveal_path_internal,
     wayland::{
         clipboard::{Clipboard, DataOffer, FILE_LIST_MIME_TYPE, TEXT_MIME_TYPES},
         cursor::Cursor,
@@ -844,7 +844,8 @@ impl WaylandClientState {
     }
 
     fn restore_cursor_after_hide(&mut self) {
-        if self.cursor_hidden_window.take().is_none() {
+        // breve: or `hide_pointer` keeps it hidden.
+        if self.cursor_hidden_window.take().is_none() || pointer_hidden() {
             return;
         }
         let Some(style) = self.cursor_style else {
@@ -1391,7 +1392,8 @@ impl WaylandConnection {
         state.cursor_style = Some(style);
 
         // Don't clobber the invisible cursor; restore reads back from `cursor_style`.
-        if state.cursor_hidden_window.is_some() {
+        // breve: nor one `hide_pointer` hid, which Enter already took away.
+        if state.cursor_hidden_window.is_some() || pointer_hidden() {
             return;
         }
 
@@ -2442,7 +2444,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
 
                     state.enter_token = None;
                     state.restore_cursor_after_hide();
-                    if let Some(style) = state.cursor_style {
+                    if pointer_hidden() {
+                        // breve: no surface is no cursor (`hide_pointer`).
+                        wl_pointer.set_cursor(serial, None, 0, 0);
+                    } else if let Some(style) = state.cursor_style {
                         if let Some(cursor_shape_device) = &state.cursor_shape_device {
                             cursor_shape_device.set_shape(serial, to_shape(style));
                         } else {

@@ -55,6 +55,7 @@ use crate::linux::{
     is_within_click_distance, keystroke_from_xkb, keystroke_underlying_dead_key,
     log_cursor_icon_warning, modifiers_from_xkb, new_xkb_context, open_uri_internal,
     platform::{DOUBLE_CLICK_INTERVAL, SCROLL_LINES},
+    pointer_hidden,
     reveal_path_internal,
     xdg_desktop_portal::{Event as XDPEvent, XDPEventSource},
 };
@@ -1766,6 +1767,25 @@ impl X11Client {
         let Some(focused_window) = state.mouse_focused_window else {
             return;
         };
+        // breve: `hide_pointer` gives the window the invisible cursor, whatever its style.
+        if pointer_hidden() {
+            let Some(invisible_cursor) = state.get_or_create_invisible_cursor() else {
+                return;
+            };
+            check_reply(
+                || "Failed to hide cursor",
+                state.xcb_connection.change_window_attributes(
+                    focused_window,
+                    &ChangeWindowAttributesAux {
+                        cursor: Some(invisible_cursor),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .log_err();
+            state.xcb_connection.flush().log_err();
+            return;
+        }
         let current_style = state
             .cursor_styles
             .get(&focused_window)
