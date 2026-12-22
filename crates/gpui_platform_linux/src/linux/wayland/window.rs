@@ -42,7 +42,7 @@ use gpui::{
     PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControls, WindowDecorations, WindowKind,
     WindowParams, WindowVisibility,
-    layer_shell::{Anchor, LayerShellNotSupportedError, LayerShellOptions},
+    layer_shell::{Anchor, KeyboardInteractivity, LayerShellNotSupportedError, LayerShellOptions},
     popup::PopupOptions,
     px, size,
 };
@@ -220,6 +220,8 @@ impl WaylandSurfaceState {
             positioner.destroy();
 
             if let Some((serial, seat)) = popup_grab {
+                // breve: before the grab, which ends where the keyboard is.
+                parent.lend_keyboard(surface.id());
                 xdg_popup.grab(&seat, serial);
             }
 
@@ -311,6 +313,8 @@ pub(super) struct WaylandLayerSurfaceState {
     /// Last `set_size` request in protocol units. A zero axis is left to the compositor.
     requested_size: Size<u32>,
     options: LayerShellOptions,
+    /// breve: the grabbing popup this surface has the keyboard for, though it wants none itself.
+    lent_to: Option<ObjectId>,
 }
 
 impl WaylandLayerSurfaceState {
@@ -324,6 +328,7 @@ impl WaylandLayerSurfaceState {
             anchor: options.anchor,
             requested_size: Size::default(),
             options,
+            lent_to: None,
         };
         layer.request_size(size);
         layer
@@ -916,6 +921,11 @@ impl Drop for WaylandWindow {
         // decorations are gone. layer_surface has no dependencies.
         state.surface_state.destroy();
 
+        // breve: after the popup, since no focus moves while its grab lasts.
+        if let Some(parent) = state.parent.as_ref() {
+            parent.end_keyboard_loan(&surface_id);
+        }
+
         // Viewport must be destroyed before the wl_surface.
         // See https://wayland.app/protocols/viewporter#wp_viewport
         if let Some(viewport) = &state.viewport {
@@ -1489,6 +1499,56 @@ impl WaylandWindowStatePtr {
             state.client.schedule_frame_retry(&state.surface.id());
         }
         true
+    }
+
+    /// breve: whether a layer surface may have the keyboard.
+    pub(super) fn set_keyboard_interactivity(&self, interactivity: KeyboardInteractivity) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut *state;
+        let WaylandSurfaceState::LayerShell(layer) = &mut state.surface_state else {
+            return;
+        };
+        if layer.options.keyboard_interactivity == interactivity {
+            return;
+        }
+        layer.options.keyboard_interactivity = interactivity;
+        (layer.layer_surface).set_keyboard_interactivity(
+            super::layer_shell::wayland_keyboard_interactivity(interactivity),
+        );
+        if !state.awaiting_buffer {
+            state.surface.commit();
+        }
+    }
+
+    /// breve: wlroots gives a grabbing popup no keyboard focus of its own: its keys go where the
+    /// focus already is. A layer surface that takes no keys takes them for its popup.
+    fn lend_keyboard(&self, popup: ObjectId) {
+        if let WaylandSurfaceState::LayerShell(layer) = &mut self.state.borrow_mut().surface_state
+            && layer.options.keyboard_interactivity == KeyboardInteractivity::None
+        {
+            layer.lent_to = Some(popup);
+        } else {
+            return;
+        }
+        self.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+    }
+
+    fn end_keyboard_loan(&self, popup: &ObjectId) {
+        if let WaylandSurfaceState::LayerShell(layer) = &mut self.state.borrow_mut().surface_state
+            && layer.lent_to.as_ref() == Some(popup)
+        {
+            layer.lent_to = None;
+        } else {
+            return;
+        }
+        self.set_keyboard_interactivity(KeyboardInteractivity::None);
+    }
+
+    pub(super) fn keyboard_popup(&self) -> Option<ObjectId> {
+        match &self.state.borrow().surface_state {
+            WaylandSurfaceState::LayerShell(layer) => layer.lent_to.clone(),
+            WaylandSurfaceState::Xdg(_) | WaylandSurfaceState::Popup(_) => None,
+        }
     }
 
     /// breve: tell GPUI, outside a window update, that the window is somewhere else.
