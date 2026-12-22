@@ -420,7 +420,7 @@ pub(crate) struct WaylandClientState {
     /// breve: the layer surface following the pointer.
     pub(super) layer_drag: Option<LayerDrag>,
     pub(super) mouse_focused_window: Option<WaylandWindowStatePtr>,
-    keyboard_focused_window: Option<WaylandWindowStatePtr>,
+    pub(super) keyboard_focused_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
     cursor_hidden_window: Option<WaylandWindowStatePtr>,
@@ -2151,12 +2151,18 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
                 this.handle_keyboard_layout_change();
             }
             wl_keyboard::Event::Enter { surface, .. } => {
-                state.keyboard_focused_window = get_window(&mut state, &surface.id());
+                // breve: a compositor may leave a grabbing popup's keys with its layer surface.
+                state.keyboard_focused_window =
+                    get_window(&mut state, &surface.id()).map(|window| {
+                        (window.keyboard_popup())
+                            .and_then(|popup| get_window(&mut state, &popup))
+                            .unwrap_or(window)
+                    });
                 state.enter_token = Some(());
             }
             wl_keyboard::Event::Leave { surface, .. } => {
-                let keyboard_focused_window = get_window(&mut state, &surface.id());
-                state.keyboard_focused_window = None;
+                let keyboard_focused_window = (state.keyboard_focused_window.take())
+                    .or_else(|| get_window(&mut state, &surface.id()));
                 state.enter_token.take();
                 // Prevent keyboard events from repeating after opening e.g. a file chooser and closing it quickly
                 state.repeat.current_id += 1;
