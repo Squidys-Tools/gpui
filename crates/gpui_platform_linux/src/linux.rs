@@ -27,8 +27,23 @@ pub(crate) use wayland::*;
 pub(crate) use x11::*;
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use gpui::WindowingModes;
+
+/// breve: whether the pointer is hidden over this app's windows (`hide_pointer`).
+static POINTER_HIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// breve: hide the pointer while it is over this app's windows, whatever their cursor style, or
+/// show it again; `CursorStyle` has no hidden style. It holds from the next time the pointer
+/// enters one of them or a window sets its cursor.
+pub fn hide_pointer(hidden: bool) {
+    POINTER_HIDDEN.store(hidden, Ordering::Relaxed);
+}
+
+pub(crate) fn pointer_hidden() -> bool {
+    POINTER_HIDDEN.load(Ordering::Relaxed)
+}
 
 /// Returns the default platform implementation for the current OS.
 ///

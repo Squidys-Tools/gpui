@@ -5,4 +5,4 @@ mod linux;
 
 #[cfg(feature = "test-support")]
 pub use linux::visual_test_platform;
-pub use linux::{current_platform, linux_platform};
+pub use linux::{current_platform, hide_pointer, linux_platform};
