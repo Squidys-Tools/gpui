@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
-use gpui::{Bounds, MouseButton, Pixels, Point, point, px};
+use gpui::{Bounds, DisplayId, MouseButton, Pixels, Point, point, px};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::wp::relative_pointer::zv1::client::{
     zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1,
@@ -41,6 +41,22 @@ pub fn place(surface: *mut c_void, origin: Point<Pixels>) {
     if let Some(window) = window(surface) {
         window.place_layer(origin);
     }
+}
+
+/// What the compositor names each display GPUI knows ("DP-1").
+pub fn display_names() -> Vec<(DisplayId, String)> {
+    let Some(client) = client() else {
+        return Vec::new();
+    };
+    let Ok(state) = client.try_borrow() else {
+        return Vec::new();
+    };
+    (state.outputs.iter())
+        .filter_map(|(id, output)| {
+            let id = DisplayId::new(id.protocol_id() as u64);
+            Some((id, output.name.clone()?))
+        })
+        .collect()
 }
 
 /// Where the pointer is, while a layer surface of this app has it.

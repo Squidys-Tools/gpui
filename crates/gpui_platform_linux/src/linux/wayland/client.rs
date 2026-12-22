@@ -392,7 +392,8 @@ pub(crate) struct WaylandClientState {
     // Surface to Window mapping
     pub(super) windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
     // Output to scale mapping
-    outputs: FxHashMap<ObjectId, Output>,
+    // breve: seen by `layer_move::display_names`.
+    pub(super) outputs: FxHashMap<ObjectId, Output>,
     // Kept after each `done`, since outputs only resend the properties that
     // changed before the next one.
     in_progress_outputs: FxHashMap<ObjectId, InProgressOutput>,
