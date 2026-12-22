@@ -300,8 +300,10 @@ pub struct WaylandLayerSurfaceState {
     layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
     anchor: Anchor,
     options: LayerShellOptions,
-    /// breve: the grabbing popup this surface has the keyboard for, though it wants none itself.
+    /// breve: the grabbing popup this surface has the keyboard for.
     lent_to: Option<ObjectId>,
+    /// breve: whether it has it for the popup only, and wants none itself.
+    lent_only: bool,
 }
 
 pub struct WaylandPopupSurfaceState {
@@ -412,6 +414,7 @@ impl WaylandSurfaceState {
             anchor: options.anchor,
             options,
             lent_to: None,
+            lent_only: false,
         }
     }
 
@@ -916,9 +919,7 @@ impl Drop for WaylandWindow {
         state.surface_state.destroy();
 
         // breve: after the popup, since no focus moves while its grab lasts.
-        if let Some(parent) = state.parent.as_ref() {
-            parent.end_keyboard_loan(&surface_id);
-        }
+        let lender = (state.parent.clone()).filter(|parent| parent.end_keyboard_loan(&surface_id));
 
         // Viewport must be destroyed before the wl_surface.
         // See https://wayland.app/protocols/viewporter#wp_viewport
@@ -929,7 +930,7 @@ impl Drop for WaylandWindow {
         // The wl_surface itself should always be destroyed last.
         state.surface.destroy();
 
-        client.drop_window(&surface_id);
+        client.drop_window(&surface_id, lender);
         let state_ptr = self.0.clone();
         state
             .globals
@@ -1570,25 +1571,40 @@ impl WaylandWindowStatePtr {
     /// breve: wlroots gives a grabbing popup no keyboard focus of its own: its keys go where the
     /// focus already is. A layer surface that takes no keys takes them for its popup.
     fn lend_keyboard(&self, popup: ObjectId) {
-        if let WaylandSurfaceState::LayerShell(layer) = &mut self.state.borrow_mut().surface_state
-            && layer.options.keyboard_interactivity == KeyboardInteractivity::None
-        {
-            layer.lent_to = Some(popup);
-        } else {
-            return;
+        if self.lend_to(popup) {
+            self.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         }
-        self.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
     }
 
-    fn end_keyboard_loan(&self, popup: &ObjectId) {
+    fn lend_to(&self, popup: ObjectId) -> bool {
+        let WaylandSurfaceState::LayerShell(layer) = &mut self.state.borrow_mut().surface_state
+        else {
+            return false;
+        };
+        layer.lent_to = Some(popup);
+        layer.lent_only = layer.options.keyboard_interactivity == KeyboardInteractivity::None;
+        layer.lent_only
+    }
+
+    /// True if this surface keeps the keyboard, which the popup had from it.
+    fn end_keyboard_loan(&self, popup: &ObjectId) -> bool {
         if let WaylandSurfaceState::LayerShell(layer) = &mut self.state.borrow_mut().surface_state
             && layer.lent_to.as_ref() == Some(popup)
         {
             layer.lent_to = None;
+            if !layer.lent_only {
+                return true;
+            }
         } else {
-            return;
+            return false;
         }
         self.set_keyboard_interactivity(KeyboardInteractivity::None);
+        false
+    }
+
+    /// breve: this popup has the keys from the start.
+    pub(super) fn start_focused(&self) {
+        self.state.borrow_mut().active = true;
     }
 
     pub(super) fn keyboard_popup(&self) -> Option<ObjectId> {
