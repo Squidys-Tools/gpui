@@ -64,6 +64,15 @@ pub fn pointer() -> Option<Point<Pixels>> {
     client()?.try_borrow().ok()?.pointer_on_output()
 }
 
+/// The `wl_surface` of the layer surface of this app that has the pointer.
+pub fn under_pointer() -> Option<*mut c_void> {
+    let client = client()?;
+    let state = client.try_borrow().ok()?;
+    let window = state.mouse_focused_window.as_ref()?;
+    window.layer_bounds()?;
+    Some(window.surface().id().as_ptr().cast())
+}
+
 pub(super) fn client() -> Option<Rc<RefCell<WaylandClientState>>> {
     CLIENT.with_borrow(|client| client.as_ref()?.try_get_client())
 }
