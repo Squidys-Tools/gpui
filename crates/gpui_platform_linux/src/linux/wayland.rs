@@ -2,6 +2,8 @@ mod client;
 mod clipboard;
 mod cursor;
 mod display;
+/// breve: moving layer surfaces.
+pub mod layer_move;
 mod popup;
 mod serial;
 mod window;
