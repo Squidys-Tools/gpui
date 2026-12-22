@@ -55,6 +55,7 @@ use wayland_protocols::wp::primary_selection::zv1::client::{
     zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1,
     zwp_primary_selection_source_v1,
 };
+use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1;
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
     ContentHint, ContentPurpose,
 };
@@ -85,6 +86,7 @@ use xkbcommon::xkb::{self, KEYMAP_COMPILE_NO_FLAGS, Keycode};
 
 use super::{
     display::{WaylandDisplay, refresh_interval_from_millihertz},
+    layer_move::LayerDrag,
     window::WaylandWindowStatePtr,
 };
 
@@ -263,6 +265,9 @@ pub(crate) struct Globals {
         Option<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1>,
     text_input_manager: Option<zwp_text_input_manager_v3::ZwpTextInputManagerV3>,
     gesture_manager: Option<zwp_pointer_gestures_v1::ZwpPointerGesturesV1>,
+    /// breve: for dragging layer surfaces (`layer_move`).
+    pub(super) relative_pointer_manager:
+        Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
     pub(super) dialog: Option<xdg_wm_dialog_v1::XdgWmDialogV1>,
     pub(super) system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
     pub(super) executor: ForegroundExecutor,
@@ -314,6 +319,7 @@ impl Globals {
             background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
             text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
             gesture_manager: globals.bind(&qh, 1..=3, ()).ok(),
+            relative_pointer_manager: globals.bind(&qh, 1..=1, ()).ok(),
             dialog: globals.bind(&qh, dialog_v..=dialog_v, ()).ok(),
             system_bell: globals.bind(&qh, 1..=1, ()).ok(),
             executor,
@@ -331,11 +337,16 @@ struct InProgressOutput {
     size: Option<Size<DevicePixels>>,
     subpixel: Option<wl_output::Subpixel>,
     refresh_interval: Option<Duration>,
+    /// breve: turned a quarter, so its mode's width is the desktop's height.
+    on_its_side: bool,
 }
 
 impl InProgressOutput {
     fn complete(&self) -> Option<Output> {
-        if let Some((position, size)) = self.position.zip(self.size) {
+        if let Some((position, mut size)) = self.position.zip(self.size) {
+            if self.on_its_side {
+                std::mem::swap(&mut size.width, &mut size.height);
+            }
             let scale = self.scale.unwrap_or(1);
             Some(Output {
                 name: self.name.clone(),
@@ -361,11 +372,11 @@ pub(crate) struct Output {
 
 pub(crate) struct WaylandClientState {
     serial_tracker: SerialTracker,
-    globals: Globals,
+    pub(super) globals: Globals,
     pub(super) gpu_context: GpuContext,
     pub(super) compositor_gpu: Option<CompositorGpuHint>,
     wl_seat: wl_seat::WlSeat, // TODO: Multi seat support
-    wl_pointer: Option<wl_pointer::WlPointer>,
+    pub(super) wl_pointer: Option<wl_pointer::WlPointer>,
     pinch_gesture: Option<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1>,
     pinch_scale: f32,
     wl_keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -379,7 +390,7 @@ pub(crate) struct WaylandClientState {
     composing: bool,
     last_ime_cursor_rectangle: Option<ImeCursorRectangle>,
     // Surface to Window mapping
-    windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
+    pub(super) windows: FxHashMap<ObjectId, WaylandWindowStatePtr>,
     // Output to scale mapping
     outputs: FxHashMap<ObjectId, Output>,
     // Kept after each `done`, since outputs only resend the properties that
@@ -405,8 +416,10 @@ pub(crate) struct WaylandClientState {
     horizontal_modifier: f32,
     scroll_event_received: bool,
     enter_token: Option<()>,
-    button_pressed: Option<MouseButton>,
-    mouse_focused_window: Option<WaylandWindowStatePtr>,
+    pub(super) button_pressed: Option<MouseButton>,
+    /// breve: the layer surface following the pointer.
+    pub(super) layer_drag: Option<LayerDrag>,
+    pub(super) mouse_focused_window: Option<WaylandWindowStatePtr>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
@@ -836,6 +849,9 @@ impl WaylandClientStatePtr {
         {
             state.cursor_hidden_window = Some(window);
         }
+        if (state.layer_drag.as_ref()).is_some_and(|drag| drag.moves(&closed_window)) {
+            state.layer_drag = None;
+        }
     }
 }
 
@@ -1141,6 +1157,7 @@ impl WaylandConnection {
             vertical_modifier: -1.0,
             horizontal_modifier: -1.0,
             button_pressed: None,
+            layer_drag: None,
             mouse_focused_window: None,
             keyboard_focused_window: None,
             loop_handle: handle.clone(),
@@ -1163,6 +1180,7 @@ impl WaylandConnection {
         // From here on, `Drop` removes whatever was registered if a later step fails.
         let client = Self(state);
         let pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
+        super::layer_move::register(pointer.clone());
 
         client.register_source(
             handle.insert_source(frame_ping_source, {
@@ -1817,7 +1835,22 @@ impl Dispatch<wl_output::WlOutput, ()> for WaylandClientStatePtr {
             wl_output::Event::Scale { factor } => {
                 in_progress_output.scale = Some(factor);
             }
-            wl_output::Event::Geometry { x, y, subpixel, .. } => {
+            wl_output::Event::Geometry {
+                x,
+                y,
+                subpixel,
+                transform,
+                ..
+            } => {
+                in_progress_output.on_its_side = matches!(
+                    transform,
+                    WEnum::Value(
+                        wl_output::Transform::_90
+                            | wl_output::Transform::_270
+                            | wl_output::Transform::Flipped90
+                            | wl_output::Transform::Flipped270
+                    )
+                );
                 in_progress_output.position = Some(point(DevicePixels(x), DevicePixels(y)));
                 if let WEnum::Value(subpixel) = subpixel {
                     in_progress_output.subpixel = Some(subpixel);
@@ -2494,6 +2527,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 state.serial_tracker.update(SerialKind::MouseEnter, serial);
                 state.mouse_location = Some(position);
                 state.button_pressed = None;
+                state.layer_drag = None;
 
                 if let Some(window) = get_window(&mut state, &surface.id()) {
                     state.mouse_focused_window = Some(window.clone());
@@ -2529,6 +2563,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
             }
             wl_pointer::Event::Leave { .. } => {
+                state.layer_drag = None;
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
@@ -2619,6 +2654,11 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
                 let button = linux_button_to_gpui(button);
                 let Some(button) = button else { return };
+                // breve: a drag ends with its button, wherever that comes up.
+                if button_state == wl_pointer::ButtonState::Released && button == MouseButton::Left
+                {
+                    state.layer_drag = None;
+                }
                 if state.mouse_focused_window.is_none() {
                     return;
                 }

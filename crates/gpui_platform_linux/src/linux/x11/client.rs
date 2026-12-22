@@ -242,6 +242,10 @@ pub(crate) struct X11ClientState {
 
     pointer_device_states: BTreeMap<xinput::DeviceId, PointerDeviceState>,
 
+    /// breve: the override-redirect window following the pointer, and where in it (physical) the
+    /// pointer holds it.
+    pub(crate) popup_drag: Option<(xproto::Window, Point<i32>)>,
+
     pub(crate) supports_xinput_gestures: bool,
 
     pub(crate) common: Rc<RefCell<LinuxCommon>>,
@@ -281,6 +285,12 @@ impl X11ClientStatePtr {
             state.cursor_hidden_window = None;
         }
         state.cursor_styles.remove(&x_window);
+        if state
+            .popup_drag
+            .is_some_and(|(window, _)| window == x_window)
+        {
+            state.popup_drag = None;
+        }
     }
 
     pub(super) fn update_ime_position(&self, bounds: Bounds<Pixels>) {
@@ -538,6 +548,7 @@ impl X11Connection {
                 common,
                 last_click: Instant::now(),
                 last_mouse_button: None,
+                popup_drag: None,
                 last_location: Point::new(px(0.0), px(0.0)),
                 current_count: 0,
                 pinch_scale: 1.0,
@@ -1364,6 +1375,9 @@ impl X11Client {
                 );
                 match button_or_scroll_from_event_detail(event.detail) {
                     Some(ButtonOrScroll::Button(button)) => {
+                        if button == MouseButton::Left {
+                            state.popup_drag = None;
+                        }
                         let click_count = state.current_count;
                         drop(state);
                         window.handle_input(PlatformInput::MouseUp(gpui::MouseUpEvent {
@@ -1415,6 +1429,21 @@ impl X11Client {
                 );
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
+                // breve: the press may have been on another window, which then gets the motion.
+                if let Some((dragged, grip)) = state.popup_drag {
+                    if pressed_button == Some(MouseButton::Left) {
+                        let at = |fixed: i32, grip: i32| (fixed >> 16) - grip;
+                        let place = xproto::ConfigureWindowAux::new()
+                            .x(at(event.root_x, grip.x))
+                            .y(at(event.root_y, grip.y));
+                        (state.xcb_connection)
+                            .configure_window(dragged, &place)
+                            .log_err();
+                        xcb_flush(&state.xcb_connection);
+                    } else {
+                        state.popup_drag = None;
+                    }
+                }
                 drop(state);
 
                 if event.valuator_mask[0] & 3 != 0 {
