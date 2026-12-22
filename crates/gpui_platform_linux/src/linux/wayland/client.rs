@@ -831,7 +831,12 @@ impl WaylandClientStatePtr {
         }
     }
 
-    pub(super) fn drop_window(&self, surface_id: &ObjectId) {
+    pub(super) fn drop_window(
+        &self,
+        surface_id: &ObjectId,
+        // breve: the window a popup had its keys from, which has them again.
+        lender: Option<WaylandWindowStatePtr>,
+    ) {
         let client = self.get_client();
         let mut state = client.borrow_mut();
         let closed_window = state.windows.remove(surface_id).unwrap();
@@ -840,10 +845,12 @@ impl WaylandClientStatePtr {
         {
             state.mouse_focused_window = Some(window);
         }
-        if let Some(window) = state.keyboard_focused_window.take()
-            && !window.ptr_eq(&closed_window)
-        {
-            state.keyboard_focused_window = Some(window);
+        if let Some(window) = state.keyboard_focused_window.take() {
+            state.keyboard_focused_window = if window.ptr_eq(&closed_window) {
+                lender
+            } else {
+                Some(window)
+            };
         }
         if let Some(window) = state.cursor_hidden_window.take()
             && !window.ptr_eq(&closed_window)
@@ -1394,6 +1401,13 @@ impl WaylandConnection {
 
         if window.0.toplevel().is_some() {
             state.consume_startup_activation_token(&window.0.surface());
+        }
+        // breve: the compositor says nothing when the popup's parent has the keyboard already.
+        if (state.keyboard_focused_window.as_ref())
+            .is_some_and(|parent| parent.keyboard_popup().as_ref() == Some(&surface_id))
+        {
+            window.0.start_focused();
+            state.keyboard_focused_window = Some(window.0.clone());
         }
         state.windows.insert(surface_id, window.0.clone());
 
@@ -2668,6 +2682,20 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 }
                 if state.mouse_focused_window.is_none() {
                     return;
+                }
+                // breve: a grab lets clicks through to the app's own windows, so a menu closes at one
+                // outside it here.
+                if button_state == wl_pointer::ButtonState::Pressed
+                    && let Some(menu) = (state.windows.values()).find_map(|w| w.keyboard_popup())
+                    && let Some(menu) = state.windows.get(&menu).cloned()
+                    && !(state.mouse_focused_window.as_ref()).is_some_and(|w| w.ptr_eq(&menu))
+                {
+                    drop(state);
+                    menu.close();
+                    state = client.borrow_mut();
+                    if state.mouse_focused_window.is_none() {
+                        return;
+                    }
                 }
                 match button_state {
                     wl_pointer::ButtonState::Pressed => {
