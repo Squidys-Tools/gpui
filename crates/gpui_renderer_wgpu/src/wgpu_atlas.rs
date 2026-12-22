@@ -15,9 +15,11 @@ use std::{
 
 use crate::WgpuContext;
 
+// breve: 512, not 1024, as in gpui_renderer_d3d11. No smaller than DEDICATED_TEXTURE_THRESHOLD, the
+// largest tile packed.
 const DEFAULT_ATLAS_SIZE: Size<DevicePixels> = Size {
-    width: DevicePixels(1024),
-    height: DevicePixels(1024),
+    width: DevicePixels(512),
+    height: DevicePixels(512),
 };
 
 const DEDICATED_TEXTURE_THRESHOLD: i32 = 512;
