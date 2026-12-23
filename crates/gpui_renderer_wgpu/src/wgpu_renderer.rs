@@ -7,6 +7,7 @@ use gpui::{
 };
 use gpui_util::collections::FxHashMap;
 use log::warn;
+use parking_lot::Mutex;
 #[cfg(not(target_family = "wasm"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use smallvec::SmallVec;
@@ -122,6 +123,7 @@ pub struct WgpuSurfaceConfig {
     pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
+#[derive(Clone)]
 struct WgpuPipelines {
     quads: wgpu::RenderPipeline,
     opaque_quads: wgpu::RenderPipeline,
@@ -170,12 +172,48 @@ struct InstanceBindings {
     polychrome_sprites: InstanceBinding,
 }
 
+#[derive(Clone)]
 struct WgpuBindGroupLayouts {
     globals: wgpu::BindGroupLayout,
     instances: wgpu::BindGroupLayout,
     path_tiles: wgpu::BindGroupLayout,
     texture: wgpu::BindGroupLayout,
     surfaces: wgpu::BindGroupLayout,
+}
+
+/// breve: what a device has built, kept so a new window doesn't compile every pipeline again.
+#[derive(Clone, Default)]
+pub(crate) struct SharedPipelines(Arc<Mutex<PipelineCache>>);
+
+#[derive(Default)]
+struct PipelineCache {
+    layouts: Option<WgpuBindGroupLayouts>,
+    pipelines: Vec<(
+        (wgpu::TextureFormat, wgpu::CompositeAlphaMode),
+        WgpuPipelines,
+    )>,
+}
+
+impl SharedPipelines {
+    fn layouts(&self, create: impl FnOnce() -> WgpuBindGroupLayouts) -> WgpuBindGroupLayouts {
+        self.0.lock().layouts.get_or_insert_with(create).clone()
+    }
+
+    fn pipelines(
+        &self,
+        format: wgpu::TextureFormat,
+        alpha_mode: wgpu::CompositeAlphaMode,
+        create: impl FnOnce() -> WgpuPipelines,
+    ) -> WgpuPipelines {
+        let key = (format, alpha_mode);
+        let mut cache = self.0.lock();
+        if let Some((_, built)) = cache.pipelines.iter().find(|(built, _)| *built == key) {
+            return built.clone();
+        }
+        let built = create();
+        cache.pipelines.push((key, built.clone()));
+        built
+    }
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -198,6 +236,7 @@ struct WgpuResources {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     pipelines: WgpuPipelines,
+    shared_pipelines: SharedPipelines,
     bind_group_layouts: WgpuBindGroupLayouts,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
@@ -1188,16 +1227,19 @@ impl WgpuRendererCore {
         let rendering_params = RenderingParameters::new();
         let uses_texture_instance_data = context.uses_texture_instance_data();
         let dual_source_blending = context.supports_dual_source_blending();
-        let bind_group_layouts =
-            Self::create_bind_group_layouts(&device, uses_texture_instance_data);
-        let pipelines = Self::create_pipelines(
-            &device,
-            &bind_group_layouts,
-            target_format,
-            alpha_mode,
-            dual_source_blending,
-            uses_texture_instance_data,
-        );
+        let shared_pipelines = context.shared_pipelines().clone();
+        let bind_group_layouts = shared_pipelines
+            .layouts(|| Self::create_bind_group_layouts(&device, uses_texture_instance_data));
+        let pipelines = shared_pipelines.pipelines(target_format, alpha_mode, || {
+            Self::create_pipelines(
+                &device,
+                &bind_group_layouts,
+                target_format,
+                alpha_mode,
+                dual_source_blending,
+                uses_texture_instance_data,
+            )
+        });
         let atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("atlas_sampler"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1283,6 +1325,7 @@ impl WgpuRendererCore {
                 device,
                 queue,
                 pipelines,
+                shared_pipelines,
                 bind_group_layouts,
                 atlas_sampler,
                 atlas_texture_bind_groups: FxHashMap::default(),
@@ -1320,14 +1363,20 @@ impl WgpuRendererCore {
         surface_format: wgpu::TextureFormat,
         alpha_mode: wgpu::CompositeAlphaMode,
     ) {
-        self.resources.pipelines = Self::create_pipelines(
-            &self.resources.device,
-            &self.resources.bind_group_layouts,
-            surface_format,
-            alpha_mode,
-            self.dual_source_blending,
-            self.uses_texture_instance_data,
-        );
+        let resources = &self.resources;
+        let pipelines = resources
+            .shared_pipelines
+            .pipelines(surface_format, alpha_mode, || {
+                Self::create_pipelines(
+                    &resources.device,
+                    &resources.bind_group_layouts,
+                    surface_format,
+                    alpha_mode,
+                    self.dual_source_blending,
+                    self.uses_texture_instance_data,
+                )
+            });
+        self.resources.pipelines = pipelines;
     }
 
     fn resources_mut(&mut self) -> &mut WgpuResources {
