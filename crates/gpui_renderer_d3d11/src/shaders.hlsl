@@ -5,7 +5,9 @@ cbuffer GlobalParams: register(b0) {
     float subpixel_enhanced_contrast;
     uint is_bgr;
     float depth_scale;
-    uint2 global_pad;
+    // breve: 1 draws opaque quads in order with the rest, not ahead of them.
+    uint in_order;
+    uint global_pad;
 };
 
 cbuffer BatchParams: register(b1) {
@@ -532,7 +534,7 @@ QuadFragmentInput quad_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_
     uint quad_id = batch_start_index + instance_id;
     Quad quad = quads[quad_id];
 
-    if (is_opaque_rectangle(quad)) {
+    if (is_opaque_rectangle(quad) && in_order == 0u) {
         QuadFragmentInput culled = (QuadFragmentInput)0;
         culled.position = CULLED_POSITION;
         return culled;
@@ -1417,4 +1419,103 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     float distance = quad_sdf(input.position.xy, sprite.bounds, sprite.corner_radii);
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
+}
+
+// --- glass --- //
+
+// breve: a control's glass, over a copy of the frame drawn so far beneath it. Linux's renderer has the
+// same shader line for line (gpui_renderer_wgpu/src/glass.wgsl), so the two look alike.
+cbuffer GlassParams: register(b2) {
+    float4 glass_bounds;   // x, y, width, height in the frame, px
+    float4 glass_source;   // the copy's place in the frame (x, y) and its size, px
+    float4 glass_tint;
+    float glass_radius;
+    float glass_scale;
+    float glass_frost;     // 0 clear to 1 frosted
+    float glass_opacity;
+};
+
+// At the near end of the depth range, so the depth test always passes.
+float4 glass_vertex(uint id: SV_VertexID): SV_Position {
+    float2 uv = float2(float((id << 1u) & 2u), float(id & 2u));
+    return float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 1.0, 1.0);
+}
+
+float4 glass_read(float2 px) {
+    float2 size;
+    t_sprite.GetDimensions(size.x, size.y);
+    float2 at = clamp(px - glass_source.xy, 0.5, glass_source.zw - 0.5);
+    return t_sprite.SampleLevel(s_sprite, at / size, 0.0);
+}
+
+// A Gaussian of `blur` px, as taps on a golden-angle spiral out to two deviations.
+float4 glass_blurred(float2 px, float blur) {
+    if (blur < 0.3) {
+        return glass_read(px);
+    }
+    float4 sum = 0.0;
+    float total = 0.0;
+    for (int i = 0; i < 32; i++) {
+        float r = 2.0 * blur * sqrt((float(i) + 0.5) / 32.0);
+        float a = float(i) * 2.39996323;
+        float weight = exp(-0.5 * (r * r) / (blur * blur));
+        sum += glass_read(px + r * float2(cos(a), sin(a))) * weight;
+        total += weight;
+    }
+    return sum / total;
+}
+
+float4 glass_fragment(float4 frag: SV_Position): SV_Target {
+    float2 half_size = glass_bounds.zw * 0.5;
+    float span = min(half_size.x, half_size.y);
+    float radius = min(glass_radius, span);
+    float2 p = frag.xy - glass_bounds.xy - half_size;
+    float2 q = abs(p) - half_size + radius;
+    float2 corner = max(q, 0.0);
+    float depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
+    float coverage = saturate(depth + 0.5) * glass_opacity;
+
+    // Out from the nearest edge: along the corner's arc, or straight at a flat side.
+    float2 normal = q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    if (length(corner) > 0.0001) {
+        normal = normalize(corner);
+    }
+    normal *= p >= 0.0 ? 1.0 : -1.0;
+
+    // A dome's edge: the middle is flat and true, and light bends hard only in the last of the
+    // rim, from further in, so the edge shows what is near the middle squeezed and mirrored.
+    float bevel = min(lerp(9.0, 7.0, glass_frost) * glass_scale, span * 0.85);
+    float rim = 1.0 - saturate(depth / bevel);
+    float bend = 1.0 - sqrt(1.0 - min(rim * rim, 0.9999));
+    float2 reach = normal * bend * min(span * lerp(1.3, 0.8, glass_frost), 18.0 * glass_scale);
+    float split = lerp(0.10, 0.03, glass_frost);
+    float blur = lerp(0.25, 3.0, glass_frost) * glass_scale;
+    float4 middle = glass_blurred(frag.xy - reach, blur);
+    float3 color = middle.rgb;
+    if (bend > 0.02) {
+        color.r = glass_blurred(frag.xy - reach * (1.0 - split), blur).r;
+        color.b = glass_blurred(frag.xy - reach * (1.0 + split), blur).b;
+    }
+    float alpha = middle.a;
+    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = clamp(lerp(luma, color, 1.3), 0.0, alpha);
+
+    color = lerp(color, glass_tint.rgb, glass_tint.a);
+    alpha = lerp(alpha, 1.0, glass_tint.a);
+
+    // The far side of the rim is in shade, and a hairline of light runs round it, brightest
+    // where it faces the light above left and, through the glass, straight across from there.
+    float facing = dot(normal, normalize(float2(-0.55, -0.85)));
+    float shade = 0.16 * rim * rim * (0.5 - 0.5 * facing);
+    color *= 1.0 - shade;
+    alpha = lerp(alpha, 1.0, shade);
+    float inside = max(depth, 0.0) / glass_scale;
+    float hairline = 1.0 - smoothstep(0.7, 1.7, inside);
+    float glow = 0.10 * rim * rim * rim * max(facing, 0.0);
+    float bright = pow(abs(facing), 2.5) * (facing > 0.0 ? 0.60 : 0.34);
+    float light = saturate(hairline * (0.11 + bright) + glow);
+    color = lerp(color, 1.0, light);
+    alpha = lerp(alpha, 1.0, light);
+
+    return lerp(glass_read(frag.xy), float4(color, alpha), coverage);
 }

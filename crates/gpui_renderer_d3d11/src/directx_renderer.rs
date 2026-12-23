@@ -63,10 +63,16 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
+use glass::{GlassPainter, Marker};
+
 use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
 use crate::directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 use crate::directx_renderer::shader_resources::{ShaderModule, ShaderStage, shader_bytes};
+
+// breve: controls' glass, a child so it can use this module's helpers.
+#[path = "glass.rs"]
+mod glass;
 
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 const MAX_INSTANCE_BUFFER_SIZE: usize = 256 * 1024 * 1024;
@@ -128,6 +134,7 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    glass: Option<GlassPainter>,
 }
 
 struct DirectXGlobalElements {
@@ -243,7 +250,7 @@ impl D3D11Renderer {
         self.atlas.clone()
     }
 
-    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32) -> Result<()> {
+    fn pre_draw(&self, clear_color: &[f32; 4], depth_scale: f32, in_order: bool) -> Result<()> {
         let resources = self.resources.as_ref().expect("resources missing");
         let device_context = &self
             .devices
@@ -266,7 +273,8 @@ impl D3D11Renderer {
                 subpixel_enhanced_contrast,
                 is_bgr: is_bgr as u32,
                 depth_scale,
-                _pad: [0; 2],
+                in_order: u32::from(in_order),
+                _pad: 0,
             }],
         )?;
         unsafe {
@@ -421,12 +429,15 @@ impl D3D11Renderer {
         background_appearance: WindowBackgroundAppearance,
     ) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
+        // breve: glass shows what is drawn before it, so its frame is drawn strictly in order.
+        let has_glass = scene.quads.iter().any(glass::is_marker);
         self.pre_draw(
             &match background_appearance {
                 WindowBackgroundAppearance::Opaque => [1.0f32; 4],
                 _ => [0.0f32; 4],
             },
             depth_scale,
+            has_glass,
         )?;
         self.upload_scene_buffers(scene)?;
 
@@ -436,7 +447,7 @@ impl D3D11Renderer {
             .and_then(|devices| devices.annotation.clone())
             .filter(|annotation| unsafe { annotation.GetStatus().as_bool() });
 
-        if !scene.quads.is_empty() {
+        if !scene.quads.is_empty() && !has_glass {
             let _annotation = annotation.as_ref().map(|annotation| {
                 Annotation::new(
                     annotation,
@@ -464,6 +475,10 @@ impl D3D11Renderer {
 
             match batch {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
+                PrimitiveBatch::Quads(range) if has_glass => {
+                    quad_cursor += range.len() as u32;
+                    self.draw_quads_and_glass(&scene.quads, range)
+                }
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
                     self.draw_quads(range.start, range.len())
@@ -790,6 +805,38 @@ impl D3D11Renderer {
         )
     }
 
+    /// breve: draws `range` of `quads` in order, each glass one over what came before it.
+    fn draw_quads_and_glass(&mut self, quads: &[Quad], range: Range<usize>) -> Result<()> {
+        for run in glass::runs(quads, range) {
+            if !glass::is_marker(&quads[run.start]) {
+                self.draw_quads(run.start, run.len())?;
+                continue;
+            }
+            let Some(marker) = Marker::read(&quads[run.start], [self.width, self.height]) else {
+                continue;
+            };
+            let devices = self.devices.as_ref().context("devices missing")?;
+            let resources = self.resources.as_ref().context("resources missing")?;
+            let frame = resources
+                .render_target
+                .as_ref()
+                .context("render target missing")?;
+            let painter = match &mut self.pipelines.glass {
+                Some(painter) => painter,
+                empty => empty.insert(GlassPainter::new(&devices.device)?),
+            };
+            painter.draw(
+                &devices.device,
+                &devices.device_context,
+                frame,
+                &self.globals.sampler,
+                &marker,
+            )?;
+            self.set_viewport_depth_range(0.0, 1.0)?;
+        }
+        Ok(())
+    }
+
     fn draw_paths(&mut self, tile_range: Range<usize>) -> Result<()> {
         if tile_range.is_empty() {
             return Ok(());
@@ -1075,6 +1122,7 @@ impl DirectXRenderPipelines {
             mono_sprites,
             subpixel_sprites,
             poly_sprites,
+            glass: None,
         })
     }
 }
@@ -1144,7 +1192,9 @@ struct GlobalParams {
     subpixel_enhanced_contrast: f32,
     is_bgr: u32,
     depth_scale: f32,
-    _pad: [u32; 2],
+    /// breve: 1 draws opaque quads in order with the rest, not ahead of them.
+    in_order: u32,
+    _pad: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1782,6 +1832,7 @@ pub(crate) mod shader_resources {
         MonochromeSprite,
         SubpixelSprite,
         PolychromeSprite,
+        Glass,
     }
 
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -1826,6 +1877,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::PolychromeSprite, ShaderStage::Fragment) => {
                 compiled_shader!("polychrome_sprite_ps")
             }
+            (ShaderModule::Glass, ShaderStage::Vertex) => compiled_shader!("glass_vs"),
+            (ShaderModule::Glass, ShaderStage::Fragment) => compiled_shader!("glass_ps"),
         };
         // The build script emits empty placeholders when it cannot run fxc.exe.
         anyhow::ensure!(

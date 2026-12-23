@@ -84,7 +84,8 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
-    pad: u32,
+    // breve: 1 draws opaque quads in order with the rest, not ahead of them.
+    in_order: u32,
 }
 
 struct GammaParams {
@@ -574,7 +575,7 @@ fn vs_quad(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) insta
     let quad = load_quad(instance_id);
 
     var out = QuadVarying();
-    if (is_opaque_rectangle(quad)) {
+    if (is_opaque_rectangle(quad) && globals.in_order == 0u) {
         out.position = CULLED_POSITION;
         return out;
     }
