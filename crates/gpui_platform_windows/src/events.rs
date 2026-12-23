@@ -97,6 +97,12 @@ impl WindowsWindowInner {
             WM_MOUSEACTIVATE => Some(MA_ACTIVATE as isize),
             WM_ACTIVATE => self.handle_activate_msg(wparam),
             WM_CREATE => self.handle_create_msg(handle),
+            // breve: a hidden window, or one with an empty region, can't be invalidated, so a frame
+            // it wanted then is asked for again when that changes.
+            WM_WINDOWPOSCHANGED => {
+                self.state.frame_demand.request();
+                None
+            }
             WM_MOVE => self.handle_move_msg(handle, lparam),
             WM_SIZE => self.handle_size_msg(wparam, lparam),
             WM_GETMINMAXINFO => self.handle_get_min_max_info_msg(lparam),
@@ -1367,6 +1373,7 @@ impl WindowsWindowInner {
 
     fn handle_dm_pointer_hit_test(&self, wparam: WPARAM) -> Option<isize> {
         self.state.direct_manipulation.on_pointer_hit_test(wparam);
+        self.state.frame_demand.request();
         None
     }
 
@@ -1379,16 +1386,21 @@ impl WindowsWindowInner {
             }
             // Validate the region so a nested message pump doesn't keep
             // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
+            // loop until the in-progress draw unwinds. breve: then ask for the
+            // frame again, so it still gets drawn, at most one vsync late.
             unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            self.state.frame_demand.request();
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        // breve: before the draw, not after, so a frame asked for while drawing isn't lost with it.
+        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         self.state.direct_manipulation.update();
+        // breve: a touchpad gesture moves only when it is asked to, once a frame.
+        if self.state.direct_manipulation.is_moving() {
+            self.state.frame_demand.request();
+        }
 
         let events = self.state.direct_manipulation.drain_events();
         if !events.is_empty() {
@@ -1402,6 +1414,8 @@ impl WindowsWindowInner {
 
         let force_render = force_render || self.state.force_render_pending.take();
         if force_render {
+            // breve: GPUI skips a frame that comes in the middle of a draw, and expects another.
+            self.state.frame_demand.request();
             // Re-enable drawing after a device loss recovery. The forced render
             // will rebuild the scene with fresh atlas textures.
             self.state.renderer.borrow_mut().mark_drawable();
@@ -1419,7 +1433,6 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
 
         Some(0)
     }

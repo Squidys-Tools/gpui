@@ -1,10 +1,10 @@
 #[cfg(feature = "d3d11")]
 pub(crate) use gpui_renderer_d3d11::{
-    D3D11Renderer as GraphicsRenderer, D3D11Session as GraphicsSession,
+    D3D11Renderer as GraphicsRenderer, D3D11Session as GraphicsSession, DeviceMonitor,
 };
 
 #[cfg(not(feature = "d3d11"))]
-pub(crate) use unavailable::{GraphicsRenderer, GraphicsSession};
+pub(crate) use unavailable::{DeviceMonitor, GraphicsRenderer, GraphicsSession};
 
 #[cfg(not(feature = "d3d11"))]
 mod unavailable {
@@ -12,7 +12,7 @@ mod unavailable {
 
     use anyhow::Result;
     use gpui::{DevicePixels, GpuSpecs, PlatformAtlas, Scene, Size, WindowBackgroundAppearance};
-    use windows::Win32::Foundation::HWND;
+    use windows::Win32::Foundation::{HANDLE, HWND};
 
     #[derive(Clone, Copy)]
     pub(crate) enum GraphicsSession {}
@@ -25,7 +25,7 @@ mod unavailable {
         pub(crate) fn device_monitor(
             &self,
             _on_recovered: impl Fn(&Self) + Send + 'static,
-        ) -> fn() -> Result<()> {
+        ) -> DeviceMonitor {
             match *self {}
         }
 
@@ -38,6 +38,18 @@ mod unavailable {
             _hwnd: HWND,
             _font_params: &crate::direct_write::FontRenderingParams,
         ) -> Result<GraphicsRenderer> {
+            match *self {}
+        }
+    }
+
+    pub(crate) enum DeviceMonitor {}
+
+    impl DeviceMonitor {
+        pub(crate) fn check(&mut self) -> Result<()> {
+            match *self {}
+        }
+
+        pub(crate) fn removed_event(&self) -> Option<HANDLE> {
             match *self {}
         }
     }

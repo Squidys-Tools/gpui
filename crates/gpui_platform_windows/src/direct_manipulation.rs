@@ -1,5 +1,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
 use gpui::*;
@@ -26,10 +27,18 @@ pub(crate) struct DirectManipulationHandler {
     window: HWND,
     scale_factor: Rc<Cell<f32>>,
     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+    motion: Rc<Motion>,
+}
+
+/// breve: whether a gesture is under way, so the window asks for frames only until it ends.
+struct Motion {
+    touching: Cell<bool>,
+    status: Cell<DIRECTMANIPULATION_STATUS>,
+    frame_demand: Arc<FrameDemand>,
 }
 
 impl DirectManipulationHandler {
-    pub fn new(window: HWND, scale_factor: f32) -> Result<Self> {
+    pub fn new(window: HWND, scale_factor: f32, frame_demand: Arc<FrameDemand>) -> Result<Self> {
         unsafe {
             let manager: IDirectManipulationManager =
                 CoCreateInstance(&DirectManipulationManager, None, CLSCTX_INPROC_SERVER)?;
@@ -65,12 +74,18 @@ impl DirectManipulationHandler {
 
             let scale_factor = Rc::new(Cell::new(scale_factor));
             let pending_events = Rc::new(RefCell::new(Vec::new()));
+            let motion = Rc::new(Motion {
+                touching: Cell::new(false),
+                status: Cell::new(DIRECTMANIPULATION_READY),
+                frame_demand,
+            });
 
             let event_handler: IDirectManipulationViewportEventHandler =
                 DirectManipulationEventHandler::new(
                     window,
                     Rc::clone(&scale_factor),
                     Rc::clone(&pending_events),
+                    Rc::clone(&motion),
                 )
                 .into();
 
@@ -86,8 +101,16 @@ impl DirectManipulationHandler {
                 window,
                 scale_factor,
                 pending_events,
+                motion,
             })
         }
+    }
+
+    pub fn is_moving(&self) -> bool {
+        let status = self.motion.status.get();
+        self.motion.touching.get()
+            || status == DIRECTMANIPULATION_RUNNING
+            || status == DIRECTMANIPULATION_INERTIA
     }
 
     pub fn set_scale_factor(&self, scale_factor: f32) {
@@ -133,7 +156,10 @@ enum GestureKind {
     Pinch,
 }
 
-#[windows_core::implement(IDirectManipulationViewportEventHandler)]
+#[windows_core::implement(
+    IDirectManipulationViewportEventHandler,
+    IDirectManipulationInteractionEventHandler
+)]
 struct DirectManipulationEventHandler {
     window: HWND,
     scale_factor: Rc<Cell<f32>>,
@@ -143,6 +169,7 @@ struct DirectManipulationEventHandler {
     last_y_offset: Cell<f32>,
     scroll_phase: Cell<TouchPhase>,
     pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+    motion: Rc<Motion>,
 }
 
 impl DirectManipulationEventHandler {
@@ -150,6 +177,7 @@ impl DirectManipulationEventHandler {
         window: HWND,
         scale_factor: Rc<Cell<f32>>,
         pending_events: Rc<RefCell<Vec<PlatformInput>>>,
+        motion: Rc<Motion>,
     ) -> Self {
         Self {
             window,
@@ -160,6 +188,7 @@ impl DirectManipulationEventHandler {
             last_y_offset: Cell::new(0.0),
             scroll_phase: Cell::new(TouchPhase::Started),
             pending_events,
+            motion,
         }
     }
 
@@ -204,6 +233,23 @@ impl DirectManipulationEventHandler {
     }
 }
 
+// breve: fingers can rest on the touchpad before they move, and the viewport's status says nothing of it.
+impl IDirectManipulationInteractionEventHandler_Impl for DirectManipulationEventHandler_Impl {
+    fn OnInteraction(
+        &self,
+        _viewport: windows_core::Ref<'_, IDirectManipulationViewport2>,
+        interaction: DIRECTMANIPULATION_INTERACTION_TYPE,
+    ) -> windows_core::Result<()> {
+        if interaction == DIRECTMANIPULATION_INTERACTION_BEGIN {
+            self.motion.touching.set(true);
+        } else if interaction == DIRECTMANIPULATION_INTERACTION_END {
+            self.motion.touching.set(false);
+        }
+        self.motion.frame_demand.request();
+        Ok(())
+    }
+}
+
 impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHandler_Impl {
     fn OnViewportStatusChanged(
         &self,
@@ -211,6 +257,8 @@ impl IDirectManipulationViewportEventHandler_Impl for DirectManipulationEventHan
         current: DIRECTMANIPULATION_STATUS,
         previous: DIRECTMANIPULATION_STATUS,
     ) -> windows_core::Result<()> {
+        self.motion.status.set(current);
+        self.motion.frame_demand.request();
         if current == previous {
             return Ok(());
         }

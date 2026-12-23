@@ -58,6 +58,8 @@ pub struct WindowsWindowState {
 
     pub callbacks: Callbacks,
     pub frame_signal: Arc<PlatformFrameSignal>,
+    // breve: asks the frame thread for this window's next frame.
+    pub(crate) frame_demand: Arc<FrameDemand>,
     pub input_handler: Cell<Option<PlatformInputHandler>>,
     pub ime_enabled: Cell<bool>,
     pub pending_surrogate: Cell<Option<u16>>,
@@ -125,6 +127,7 @@ impl WindowsWindowState {
         min_size: Option<Size<Pixels>>,
         appearance: WindowAppearance,
         draw_coordinator: Rc<DrawCoordinator>,
+        frame_wake: Arc<FrameWake>,
     ) -> Result<Self> {
         let scale_factor = {
             let monitor_dpi = unsafe { GetDpiForWindow(hwnd) } as f32;
@@ -159,8 +162,10 @@ impl WindowsWindowState {
         let fullscreen = None;
         let initial_placement = None;
 
-        let direct_manipulation = DirectManipulationHandler::new(hwnd, scale_factor)
-            .context("initializing Direct Manipulation")?;
+        let frame_demand = Arc::new(FrameDemand::new(frame_wake));
+        let direct_manipulation =
+            DirectManipulationHandler::new(hwnd, scale_factor, frame_demand.clone())
+                .context("initializing Direct Manipulation")?;
 
         Ok(Self {
             origin: Cell::new(origin),
@@ -174,6 +179,7 @@ impl WindowsWindowState {
             min_size,
             callbacks,
             frame_signal: Arc::new(PlatformFrameSignal::new()),
+            frame_demand,
             input_handler: Cell::new(input_handler),
             ime_enabled: Cell::new(true),
             pending_surrogate: Cell::new(pending_surrogate),
@@ -286,6 +292,7 @@ impl WindowsWindowInner {
             context.min_size,
             context.appearance,
             context.draw_coordinator.clone(),
+            context.frame_wake.clone(),
         )?;
 
         Ok(Rc::new(Self {
@@ -440,6 +447,7 @@ struct WindowCreateContext {
     windows_build_number: u32,
     graphics: GraphicsSession,
     draw_coordinator: Rc<DrawCoordinator>,
+    frame_wake: Arc<FrameWake>,
     parent_hwnd: Option<HWND>,
 }
 
@@ -468,6 +476,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            frame_wake,
         } = creation_info;
         register_window_class(icon);
         let parent_hwnd = if params.kind == WindowKind::Dialog {
@@ -553,6 +562,7 @@ impl WindowsWindow {
             windows_build_number,
             graphics,
             draw_coordinator,
+            frame_wake,
             parent_hwnd,
         };
         let creation_result = unsafe {
@@ -1067,6 +1077,16 @@ impl PlatformWindow for WindowsWindow {
             .borrow_mut()
             .draw(scene, self.state.background_appearance.get())
             .log_err();
+    }
+
+    // breve: GPUI calls this and the waker whenever a window has something left to draw.
+    fn schedule_frame(&self) {
+        self.state.frame_demand.request();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let demand = self.state.frame_demand.clone();
+        Some(Rc::new(move || demand.request()))
     }
 
     #[cfg(feature = "test-support")]

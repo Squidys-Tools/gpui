@@ -3,6 +3,7 @@
 mod directx_atlas;
 mod directx_devices;
 mod directx_renderer;
+mod removed_event;
 
 use std::sync::{
     Arc,
@@ -11,10 +12,12 @@ use std::sync::{
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use windows::Win32::Foundation::HWND;
+use gpui_util::ResultExt;
+use windows::Win32::Foundation::{HANDLE, HWND};
 
 use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
 pub use directx_renderer::D3D11Renderer;
+use removed_event::RemovedEvent;
 
 /// Text rendering preferences used by the D3D11 glyph shaders.
 #[derive(Clone, Copy)]
@@ -79,26 +82,50 @@ impl D3D11Session {
     pub fn device_monitor(
         &self,
         on_recovered: impl Fn(&D3D11Session) + Send + 'static,
-    ) -> impl FnMut() -> Result<()> + Send + 'static {
-        let mut graphics = self.clone();
-        move || {
-            let device_lost = unsafe { graphics.devices.device.GetDeviceRemovedReason() };
-            if let Err(error) = device_lost {
-                log::error!("DirectX device lost detected: {error:?}");
-            } else if !graphics.invalidate_devices.swap(false, Ordering::Acquire) {
-                return Ok(());
-            }
-
-            // Recreating the device too soon after loss can leave windows blank.
-            std::thread::sleep(Duration::from_millis(350));
-            graphics.devices = try_to_recover_from_device_lost(|| {
-                DirectXDevices::new()
-                    .context("Failed to recreate new DirectX devices after device lost")
-            })?;
-            log::info!("DirectX devices successfully recreated.");
-
-            on_recovered(&graphics);
-            Ok(())
+    ) -> DeviceMonitor {
+        DeviceMonitor {
+            removed: RemovedEvent::new(&self.devices.device).log_err(),
+            graphics: self.clone(),
+            on_recovered: Box::new(on_recovered),
         }
+    }
+}
+
+/// breve: the release's check, with an event to wait on, so nothing polls while the app is idle.
+pub struct DeviceMonitor {
+    removed: Option<RemovedEvent>,
+    graphics: D3D11Session,
+    on_recovered: Box<dyn Fn(&D3D11Session) + Send>,
+}
+
+impl DeviceMonitor {
+    /// Signalled when the device is lost. None where Windows can't tell.
+    pub fn removed_event(&self) -> Option<HANDLE> {
+        self.removed.as_ref().map(RemovedEvent::handle)
+    }
+
+    pub fn check(&mut self) -> Result<()> {
+        let device_lost = unsafe { self.graphics.devices.device.GetDeviceRemovedReason() };
+        if let Err(error) = device_lost {
+            log::error!("DirectX device lost detected: {error:?}");
+        } else if !self
+            .graphics
+            .invalidate_devices
+            .swap(false, Ordering::Acquire)
+        {
+            return Ok(());
+        }
+
+        // Recreating the device too soon after loss can leave windows blank.
+        std::thread::sleep(Duration::from_millis(350));
+        self.graphics.devices = try_to_recover_from_device_lost(|| {
+            DirectXDevices::new()
+                .context("Failed to recreate new DirectX devices after device lost")
+        })?;
+        self.removed = RemovedEvent::new(&self.graphics.devices.device).log_err();
+        log::info!("DirectX devices successfully recreated.");
+
+        (self.on_recovered)(&self.graphics);
+        Ok(())
     }
 }
