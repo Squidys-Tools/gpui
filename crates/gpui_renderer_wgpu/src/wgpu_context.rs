@@ -1,3 +1,4 @@
+use crate::wgpu_renderer::SharedPipelines;
 #[cfg(not(target_family = "wasm"))]
 use crate::{WgpuRenderer, WgpuSurfaceConfig};
 #[cfg(not(target_family = "wasm"))]
@@ -19,6 +20,8 @@ pub struct WgpuContext {
     dual_source_blending: bool,
     color_texture_format: wgpu::TextureFormat,
     errors: Arc<DeviceErrorState>,
+    // breve: the pipelines this device has built so far, for every window on it.
+    pipelines: SharedPipelines,
 }
 
 /// Errors reported by wgpu's device-wide callbacks.
@@ -129,6 +132,10 @@ pub struct CompositorGpuHint {
 }
 
 impl WgpuContext {
+    pub(crate) fn shared_pipelines(&self) -> &SharedPipelines {
+        &self.pipelines
+    }
+
     #[cfg(not(target_family = "wasm"))]
     pub fn new(
         instance: wgpu::Instance,
@@ -310,6 +317,7 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            pipelines: SharedPipelines::default(),
         }
     }
 
@@ -421,6 +429,7 @@ impl WgpuContext {
             dual_source_blending,
             color_texture_format,
             errors,
+            pipelines: SharedPipelines::default(),
         };
         Ok(PreparedWebGraphics { context, surface })
     }
