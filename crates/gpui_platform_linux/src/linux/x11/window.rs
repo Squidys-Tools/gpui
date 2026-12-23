@@ -28,7 +28,15 @@ use x11rb::{
     xcb_ffi::XCBConnection,
 };
 
-use std::{cell::RefCell, ffi::c_void, fmt::Display, num::NonZeroU32, ptr::NonNull, rc::Rc};
+use calloop::ping::Ping;
+use std::{
+    cell::{Cell, RefCell},
+    ffi::c_void,
+    fmt::Display,
+    num::NonZeroU32,
+    ptr::NonNull,
+    rc::Rc,
+};
 
 use super::{X11Display, XINPUT_ALL_DEVICE_GROUPS, XINPUT_ALL_DEVICES};
 
@@ -355,6 +363,37 @@ pub(crate) struct X11WindowStatePtr {
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
     xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
+    pub(crate) frame_demand: FrameDemand,
+}
+
+/// breve: whether the window wants a frame, which starts its refresh loop again if that is resting.
+#[derive(Clone)]
+pub(crate) struct FrameDemand {
+    wanted: Rc<Cell<bool>>,
+    ping: Ping,
+}
+
+impl FrameDemand {
+    pub(crate) fn new(ping: Ping) -> Self {
+        Self {
+            wanted: Rc::new(Cell::new(false)),
+            ping,
+        }
+    }
+
+    fn request(&self) {
+        if !self.wanted.replace(true) {
+            self.ping.ping();
+        }
+    }
+
+    pub(crate) fn take(&self) -> bool {
+        self.wanted.take()
+    }
+
+    pub(crate) fn is_wanted(&self) -> bool {
+        self.wanted.get()
+    }
 }
 
 impl rwh::HasWindowHandle for RawWindow {
@@ -969,8 +1008,10 @@ impl X11Window {
         parent_window: Option<X11WindowStatePtr>,
         supports_xinput_gestures: bool,
         is_bgr: bool,
+        frame_ping: Ping,
     ) -> anyhow::Result<Self> {
         let ptr = X11WindowStatePtr {
+            frame_demand: FrameDemand::new(frame_ping),
             state: Rc::new(RefCell::new(X11WindowState::new(
                 handle,
                 client,
@@ -1232,6 +1273,7 @@ impl X11WindowStatePtr {
 
     pub(super) fn request_redraw(&self) {
         self.state.borrow_mut().redraw_requested = true;
+        self.frame_demand.request();
     }
 
     pub(crate) fn refresh(&self, mut request_frame_options: RequestFrameOptions) {
@@ -1915,6 +1957,7 @@ impl PlatformWindow for X11Window {
             }
 
             inner.redraw_requested = true;
+            self.0.frame_demand.request();
             return gpui::DrawOutcome::Presented;
         }
 
@@ -1922,8 +1965,19 @@ impl PlatformWindow for X11Window {
 
         if renderer.needs_redraw() {
             inner.redraw_requested = true;
+            self.0.frame_demand.request();
         }
         gpui::DrawOutcome::Presented
+    }
+
+    // breve: GPUI calls this and the waker whenever a window has something left to draw.
+    fn schedule_frame(&self) {
+        self.0.frame_demand.request();
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let demand = self.0.frame_demand.clone();
+        Some(Rc::new(move || demand.request()))
     }
 
     #[cfg(feature = "test-support")]
