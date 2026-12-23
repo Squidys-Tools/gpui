@@ -21,6 +21,8 @@ use windows::Win32::{
 };
 use windows::core::Interface;
 
+use crate::directx_renderer::SharedShaders;
+
 pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T>) -> Result<T> {
     (0..5)
         .map(|i| {
@@ -41,6 +43,8 @@ pub(crate) struct DirectXDevices {
     pub(crate) dxgi_factory: IDXGIFactory6,
     pub(crate) device: ID3D11Device,
     pub(crate) device_context: ID3D11DeviceContext,
+    // breve: the shaders this device has made so far, for every window on it.
+    pub(crate) shaders: SharedShaders,
 }
 
 impl DirectXDevices {
@@ -68,6 +72,7 @@ impl DirectXDevices {
             dxgi_factory,
             device,
             device_context,
+            shaders: SharedShaders::default(),
         })
     }
 }
