@@ -1513,13 +1513,16 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     color = lerp(color, glass_tint.rgb, glass_tint.a);
     alpha = lerp(alpha, 1.0, glass_tint.a);
 
-    // A hairline of light runs round the rim, brightest where it faces the light above left and,
-    // through the glass, straight across from there, with a soft glow inside it.
-    float facing = abs(dot(normal, normalize(float2(-0.55, -0.85))));
+    // Lit from above: a hairline along the top and the bottom, with a soft glow inside it, giving
+    // way to shade at the ends.
+    float lit = normal.y * normal.y;
     float inside = max(depth, 0.0) / glass_scale;
-    float hairline = 1.0 - smoothstep(0.6, 1.5, inside);
-    float glow = 0.20 * rim * rim * rim * facing * facing;
-    float light = saturate(hairline * (0.30 + 0.60 * pow(facing, 2.5)) + glow);
+    float hairline = 1.0 - smoothstep(0.4, 1.2, inside);
+    float shade = 0.25 * hairline * (1.0 - lit);
+    color *= 1.0 - shade;
+    alpha = lerp(alpha, 1.0, shade);
+    float glow = 0.14 * rim * rim * rim * lit;
+    float light = saturate(hairline * (0.16 + 0.54 * lit) + glow);
     color = lerp(color, 1.0, light);
     alpha = lerp(alpha, 1.0, light);
 

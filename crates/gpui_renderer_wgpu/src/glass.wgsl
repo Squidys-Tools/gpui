@@ -83,13 +83,16 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     color = mix(color, glass.tint.rgb, glass.tint.a);
     alpha = mix(alpha, 1.0, glass.tint.a);
 
-    // A hairline of light runs round the rim, brightest where it faces the light above left and,
-    // through the glass, straight across from there, with a soft glow inside it.
-    let facing = abs(dot(normal, normalize(vec2<f32>(-0.55, -0.85))));
+    // Lit from above: a hairline along the top and the bottom, with a soft glow inside it, giving
+    // way to shade at the ends.
+    let lit = normal.y * normal.y;
     let inside = max(depth, 0.0) / glass.scale;
-    let hairline = 1.0 - smoothstep(0.6, 1.5, inside);
-    let glow = 0.20 * rim * rim * rim * facing * facing;
-    let light = clamp(hairline * (0.30 + 0.60 * pow(facing, 2.5)) + glow, 0.0, 1.0);
+    let hairline = 1.0 - smoothstep(0.4, 1.2, inside);
+    let shade = 0.25 * hairline * (1.0 - lit);
+    color *= 1.0 - shade;
+    alpha = mix(alpha, 1.0, shade);
+    let glow = 0.14 * rim * rim * rim * lit;
+    let light = clamp(hairline * (0.16 + 0.54 * lit) + glow, 0.0, 1.0);
     color = mix(color, vec3<f32>(1.0), light);
     alpha = mix(alpha, 1.0, light);
 
