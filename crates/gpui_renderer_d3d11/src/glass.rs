@@ -25,7 +25,7 @@ use super::{
 };
 
 /// A glass quad's `border_color`, on a quad with no border: `h` is this less the scale factor,
-/// `s` how frosted it is, `l` its corner radius in px and `a` its opacity.
+/// `s` how frosted it is, `l` how much it squeezes in what is around it and `a` its opacity.
 const MARK: f32 = -100.0;
 
 /// How far past the glass its quad reaches on every side, in logical pixels: room for its shadow,
@@ -38,7 +38,7 @@ struct Params {
     bounds: [f32; 4],
     source: [f32; 4],
     tint: [f32; 4],
-    radius: f32,
+    squeeze: f32,
     scale: f32,
     frost: f32,
     opacity: f32,
@@ -136,7 +136,7 @@ impl Marker {
                     source.height as f32,
                 ],
                 tint: [tint.r, tint.g, tint.b, tint_alpha],
-                radius: l,
+                squeeze: l,
                 scale,
                 frost: s,
                 opacity: a,

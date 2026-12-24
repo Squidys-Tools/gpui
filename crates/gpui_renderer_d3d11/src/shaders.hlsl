@@ -1436,7 +1436,7 @@ cbuffer GlassParams: register(b2) {
     float4 glass_bounds;   // x, y, width, height in the frame, px
     float4 glass_source;   // the copy's place in the frame (x, y) and its size, px
     float4 glass_tint;
-    float glass_radius;
+    float glass_squeeze;   // how much of what is around it its edges show
     float glass_scale;
     float glass_frost;     // 0 clear to 1 frosted
     float glass_opacity;
@@ -1472,8 +1472,9 @@ float4 glass_blurred(float2 px, float blur) {
     return sum / total;
 }
 
-// The shape `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
-float3 glass_inside(float2 p, float2 half_size, float radius) {
+// The pill `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
+float3 glass_inside(float2 p, float2 half_size) {
+    float radius = min(half_size.x, half_size.y);
     float2 q = abs(p) - half_size + radius;
     float2 corner = max(q, 0.0);
     float depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
@@ -1489,28 +1490,27 @@ float3 glass_inside(float2 p, float2 half_size, float radius) {
 float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     float2 half_size = glass_bounds.zw * 0.5;
     float span = min(half_size.x, half_size.y);
-    float radius = min(glass_radius, span);
     float2 p = frag.xy - glass_bounds.xy - half_size;
-    float3 at = glass_inside(p, half_size, radius);
+    float3 at = glass_inside(p, half_size);
     float2 normal = at.xy;
     float depth = at.z;
     float coverage = saturate(depth + 0.5) * glass_opacity;
 
     // Outside, it stands over the frame: a thin dark outline, and a soft shadow under it.
-    float below = glass_inside(p - float2(0.0, 3.5 * glass_scale), half_size, radius).z / glass_scale;
-    float outline = 0.4 * saturate(depth + 0.8 * glass_scale + 0.5);
-    float dark = 1.0 - (1.0 - outline) * (1.0 - 0.2 * smoothstep(-6.0, 5.0, below));
+    float below = glass_inside(p - float2(0.0, 3.5 * glass_scale), half_size).z / glass_scale;
+    float outline = 0.35 * saturate(depth + 0.6 * glass_scale + 0.5);
+    float dark = 1.0 - (1.0 - outline) * (1.0 - 0.15 * smoothstep(-6.0, 6.0, below));
     float4 ground = lerp(glass_read(frag.xy), float4(0.0, 0.0, 0.0, 1.0), dark * glass_opacity);
     if (coverage <= 0.0) {
         return ground;
     }
 
-    // The middle is flat. Towards the edge it shows more of what is around it, squeezed, and in
-    // the last of the rim it turns back in and mirrors what is near its middle.
+    // The middle is flat. Its last rim turns back in and mirrors what is near its middle, and
+    // before that it may show more of what is around it, squeezed.
     float along = max(depth, 0.0) / span;
-    float lip = max(1.0 - along / max(0.12, 1.9 * glass_scale / span), 0.0);
+    float lip = max(1.0 - along / max(0.22, 1.9 * glass_scale / span), 0.0);
     float squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
-    float2 reach = normal * span * (0.2 * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost);
+    float2 reach = normal * span * (glass_squeeze * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost);
     float split = lerp(0.06, 0.03, glass_frost);
     float blur = lerp(0.25, 3.0, glass_frost) * glass_scale;
     float4 middle = glass_blurred(frag.xy + reach, blur);
@@ -1532,7 +1532,7 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     // Lit from above: a hairline, brightest along the top and the bottom.
     float lit = normal.y * normal.y;
     float hairline = 1.0 - smoothstep(0.3, 1.1, max(depth, 0.0) / glass_scale);
-    float light = hairline * (0.1 + 0.42 * lit * lit);
+    float light = hairline * (0.07 + 0.26 * lit * lit);
     color = lerp(color, 1.0, light);
     alpha = lerp(alpha, 1.0, light);
 
