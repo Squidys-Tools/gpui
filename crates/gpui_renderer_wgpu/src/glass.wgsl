@@ -8,7 +8,8 @@ struct Glass {
     scale: f32,
     frost: f32,          // 0 clear to 1 frosted
     opacity: f32,
-    corners: vec4<f32>,  // the corners' radius (x), px
+    corners: vec4<f32>,  // the corners' radius, px, the outline's corners, how much it magnifies
+    outline: array<vec4<f32>, 32>,  // those corners in the frame, px, two in each
 }
 @group(0) @binding(0) var behind: texture_2d<f32>;
 @group(0) @binding(1) var linear_clamp: sampler;
@@ -42,8 +43,42 @@ fn blurred(px: vec2<f32>, blur: f32) -> vec4<f32> {
     return sum / total;
 }
 
+fn outline_corner(at: i32) -> vec2<f32> {
+    let pair = glass.outline[at / 2];
+    return select(pair.xy, pair.zw, at % 2 == 1);
+}
+
+// The same as `inside`, for a glass with an outline of its own, `at` in the frame.
+fn inside_outline(at: vec2<f32>, count: i32) -> vec3<f32> {
+    var nearest = 1e12;
+    var away = vec2<f32>(0.0, 1.0);
+    var side = -1.0;
+    var start = outline_corner(count - 1);
+    for (var i = 0; i < count; i++) {
+        let to = outline_corner(i);
+        let edge = to - start;
+        let w = at - start;
+        let off = w - edge * clamp(dot(w, edge) / max(dot(edge, edge), 0.0001), 0.0, 1.0);
+        let apart = dot(off, off);
+        if (apart < nearest) {
+            nearest = apart;
+            away = off;
+        }
+        // Crossing an edge on the way left goes in or out.
+        if ((start.y > at.y) != (to.y > at.y) && at.x < edge.x * (at.y - start.y) / edge.y + start.x) {
+            side = -side;
+        }
+        start = to;
+    }
+    let depth = sqrt(nearest);
+    return vec3<f32>(-side * away / max(depth, 0.001), side * depth);
+}
+
 // `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
 fn inside(p: vec2<f32>, half_size: vec2<f32>) -> vec3<f32> {
+    if (glass.corners.y > 0.0) {
+        return inside_outline(p + glass.bounds.xy + half_size, i32(glass.corners.y));
+    }
     let radius = glass.corners.x;
     let q = abs(p) - half_size + radius;
     let corner = max(q, vec2<f32>(0.0));
@@ -85,11 +120,12 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let reach = normal * span * (glass.squeeze * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost);
     let split = mix(0.06, 0.03, glass.frost);
     let blur = mix(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass.frost) * glass.scale;
-    let middle = blurred(frag.xy + reach, blur);
+    let seen = frag.xy - p * (1.0 - 1.0 / glass.corners.z) * smoothstep(0.0, 0.7, along);
+    let middle = blurred(seen + reach, blur);
     var color = middle.rgb;
     if (length(reach) * split > 0.1) {
-        color.r = blurred(frag.xy + reach * (1.0 - split), blur).r;
-        color.b = blurred(frag.xy + reach * (1.0 + split), blur).b;
+        color.r = blurred(seen + reach * (1.0 - split), blur).r;
+        color.b = blurred(seen + reach * (1.0 + split), blur).b;
     }
     var alpha = middle.a;
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));

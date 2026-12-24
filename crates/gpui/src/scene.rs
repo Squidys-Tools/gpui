@@ -296,7 +296,10 @@ impl Scene {
         match primitive {
             Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..*shadow }),
             Primitive::Quad(quad) => self.quads.push(Quad { order, ..*quad }),
-            Primitive::Glass(glass) => self.glasses.push(PaintedGlass { order, ..*glass }),
+            Primitive::Glass(glass) => self.glasses.push(PaintedGlass {
+                order,
+                ..glass.clone()
+            }),
             Primitive::Path(path) => {
                 let mut path = path.clone();
                 path.order = order;
@@ -397,7 +400,7 @@ impl Scene {
         let keys = &mut self.sort_keys;
         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
         sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
-        sort_in_place(&mut self.glasses, keys, |glass| (glass.order, 0));
+        self.glasses.sort_by_key(|glass| glass.order);
         self.paths.sort_by_key(|path| path.order);
         sort_in_place(&mut self.underlines, keys, |underline| (underline.order, 0));
         sort_in_place(&mut self.monochrome_sprites, keys, |sprite| {

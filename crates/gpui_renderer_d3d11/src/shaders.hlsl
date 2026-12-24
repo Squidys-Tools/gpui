@@ -1440,7 +1440,8 @@ cbuffer GlassParams: register(b2) {
     float glass_scale;
     float glass_frost;     // 0 clear to 1 frosted
     float glass_opacity;
-    float4 glass_corners;  // the corners' radius (x), px
+    float4 glass_corners;  // the corners' radius, px, the outline's corners, how much it magnifies
+    float4 glass_outline[32];  // those corners in the frame, px, two in each
 };
 
 // At the near end of the depth range, so the depth test always passes.
@@ -1473,8 +1474,42 @@ float4 glass_blurred(float2 px, float blur) {
     return sum / total;
 }
 
+float2 glass_outline_corner(int at) {
+    float4 pair = glass_outline[at / 2];
+    return at % 2 == 1 ? pair.zw : pair.xy;
+}
+
+// The same as `glass_inside`, for a glass with an outline of its own, `at` in the frame.
+float3 glass_inside_outline(float2 at, int count) {
+    float nearest = 1e12;
+    float2 away = float2(0.0, 1.0);
+    float side = -1.0;
+    float2 start = glass_outline_corner(count - 1);
+    for (int i = 0; i < count; i++) {
+        float2 to = glass_outline_corner(i);
+        float2 edge = to - start;
+        float2 w = at - start;
+        float2 off = w - edge * saturate(dot(w, edge) / max(dot(edge, edge), 0.0001));
+        float apart = dot(off, off);
+        if (apart < nearest) {
+            nearest = apart;
+            away = off;
+        }
+        // Crossing an edge on the way left goes in or out.
+        if ((start.y > at.y) != (to.y > at.y) && at.x < edge.x * (at.y - start.y) / edge.y + start.x) {
+            side = -side;
+        }
+        start = to;
+    }
+    float depth = sqrt(nearest);
+    return float3(-side * away / max(depth, 0.001), side * depth);
+}
+
 // `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
 float3 glass_inside(float2 p, float2 half_size) {
+    if (glass_corners.y > 0.0) {
+        return glass_inside_outline(p + glass_bounds.xy + half_size, int(glass_corners.y));
+    }
     float radius = glass_corners.x;
     float2 q = abs(p) - half_size + radius;
     float2 corner = max(q, 0.0);
@@ -1515,11 +1550,12 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     float2 reach = normal * span * (glass_squeeze * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost);
     float split = lerp(0.06, 0.03, glass_frost);
     float blur = lerp(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass_frost) * glass_scale;
-    float4 middle = glass_blurred(frag.xy + reach, blur);
+    float2 seen = frag.xy - p * (1.0 - 1.0 / glass_corners.z) * smoothstep(0.0, 0.7, along);
+    float4 middle = glass_blurred(seen + reach, blur);
     float3 color = middle.rgb;
     if (length(reach) * split > 0.1) {
-        color.r = glass_blurred(frag.xy + reach * (1.0 - split), blur).r;
-        color.b = glass_blurred(frag.xy + reach * (1.0 + split), blur).b;
+        color.r = glass_blurred(seen + reach * (1.0 - split), blur).r;
+        color.b = glass_blurred(seen + reach * (1.0 + split), blur).b;
     }
     float alpha = middle.a;
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
