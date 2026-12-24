@@ -1479,21 +1479,36 @@ float2 glass_outline_corner(int at) {
     return at % 2 == 1 ? pair.zw : pair.xy;
 }
 
-// The same as `glass_inside`, for a glass with an outline of its own, `at` in the frame.
+// How far the outline turns at a corner, outward more than none, as the slope of a curve through it.
+// A sharp corner stays one.
+float glass_outline_slope(float2 before, float2 corner, float2 after) {
+    float2 one = corner - before;
+    float2 next = after - corner;
+    float turn = atan2(one.x * next.y - one.y * next.x, dot(one, next));
+    return abs(turn) > 0.6 ? 0.0 : turn * 0.5;
+}
+
+// The same as `glass_inside`, for a glass with an outline of its own, `at` in the frame. It is a curve
+// through the corners, which go round clockwise, so that no side of it is flat.
 float3 glass_inside_outline(float2 at, int count) {
     float nearest = 1e12;
     float2 away = float2(0.0, 1.0);
     float side = -1.0;
+    int by = 0;
+    float along = 0.0;
     float2 start = glass_outline_corner(count - 1);
     for (int i = 0; i < count; i++) {
         float2 to = glass_outline_corner(i);
         float2 edge = to - start;
         float2 w = at - start;
-        float2 off = w - edge * saturate(dot(w, edge) / max(dot(edge, edge), 0.0001));
+        float part = saturate(dot(w, edge) / max(dot(edge, edge), 0.0001));
+        float2 off = w - edge * part;
         float apart = dot(off, off);
         if (apart < nearest) {
             nearest = apart;
             away = off;
+            by = i;
+            along = part;
         }
         // Crossing an edge on the way left goes in or out.
         if ((start.y > at.y) != (to.y > at.y) && at.x < edge.x * (at.y - start.y) / edge.y + start.x) {
@@ -1502,7 +1517,20 @@ float3 glass_inside_outline(float2 at, int count) {
         start = to;
     }
     float depth = sqrt(nearest);
-    return float3(-side * away / max(depth, 0.001), side * depth);
+    float2 one = glass_outline_corner((by + count - 1) % count);
+    float2 other = glass_outline_corner(by);
+    float leaving = glass_outline_slope(glass_outline_corner((by + count - 2) % count), one, other);
+    float landing = glass_outline_slope(one, other, glass_outline_corner((by + 1) % count));
+    if ((along <= 0.0 && leaving == 0.0) || (along >= 1.0 && landing == 0.0)) {
+        return float3(-side * away / max(depth, 0.001), side * depth);
+    }
+    float2 edge = other - one;
+    float reach = max(length(edge), 0.0001);
+    float back = 1.0 - along;
+    float bulge = reach * along * back * (leaving * back + landing * along);
+    float slope = leaving * back * (1.0 - 3.0 * along) + landing * along * (2.0 - 3.0 * along);
+    float2 straight = float2(edge.y, -edge.x) / reach;
+    return float3(normalize(straight - edge / reach * slope), side * depth + bulge);
 }
 
 // `p` from the middle of a glass: which way out from its nearest edge is, and how far in.

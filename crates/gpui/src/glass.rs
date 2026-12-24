@@ -50,11 +50,21 @@ impl Glass {
         self
     }
 
-    /// Any shape instead of a rounded rectangle: the corners of a polygon, in order either way round,
-    /// from the top left of what it fills. Round corners and arcs are several short sides; past 64
-    /// corners some are left out. [`Self::corner_radius`] is then only how far in it bends.
+    /// Any shape instead of a rounded rectangle: points round it, in order either way, from the top
+    /// left of what it fills. It curves smoothly through them, but where it turns by more than about
+    /// 35 degrees, which is a corner. Past 64 points some are left out. [`Self::corner_radius`] is then
+    /// only how far in it bends.
     pub fn outline(mut self, corners: impl IntoIterator<Item = Point<Pixels>>) -> Self {
-        let corners: Vec<_> = corners.into_iter().collect();
+        let mut corners: Vec<_> = corners.into_iter().collect();
+        // The shaders take them clockwise.
+        let area: f32 = (corners.iter().zip(corners.iter().cycle().skip(1)))
+            .map(|(from, to)| {
+                f32::from(from.x) * f32::from(to.y) - f32::from(to.x) * f32::from(from.y)
+            })
+            .sum();
+        if area < 0.0 {
+            corners.reverse();
+        }
         let every = corners.len().div_ceil(CORNERS).max(1);
         self.outline = (corners.len() > 2).then(|| corners.into_iter().step_by(every).collect());
         self
