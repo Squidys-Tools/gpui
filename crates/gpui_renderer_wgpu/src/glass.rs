@@ -13,9 +13,9 @@ const SLOT: u64 = 256;
 /// `s` how frosted it is, `l` its corner radius in px and `a` its opacity.
 const MARK: f32 = -100.0;
 
-/// How far past each edge a glass reads, as a share of its size: it shows what is under it
-/// smaller.
-const REACH: f32 = 0.16;
+/// How far past the glass its quad reaches on every side, in logical pixels: room for its shadow,
+/// and for what its edge shows from around it.
+const HALO: f32 = 10.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -92,14 +92,7 @@ impl Marker {
         let mask = quad.content_mask.bounds;
         let mask_left = mask.origin.x.as_f32();
         let mask_top = mask.origin.y.as_f32();
-        let past = [(right - left) * REACH, (bottom - top) * REACH];
-        let source = area(
-            left - past[0],
-            top - past[1],
-            right + past[0],
-            bottom + past[1],
-            frame,
-        )?;
+        let source = area(left, top, right, bottom, frame)?;
         let visible = area(
             left.max(mask_left),
             top.max(mask_top),
@@ -108,12 +101,19 @@ impl Marker {
             frame,
         )?;
         let Hsla { h, s, l, a } = quad.border_color;
+        let scale = MARK - h;
+        let halo = HALO * scale;
         let tint = Rgba::from(quad.background.as_solid()?);
         // The tint was faded with its element as well as the glass, which fades it already.
         let tint_alpha = if a > 0.0 { tint.a / a } else { 0.0 };
         Some(Self {
             params: Params {
-                bounds: [left, top, right - left, bottom - top],
+                bounds: [
+                    left + halo,
+                    top + halo,
+                    right - left - 2.0 * halo,
+                    bottom - top - 2.0 * halo,
+                ],
                 source: [
                     source.x as f32,
                     source.y as f32,
@@ -122,7 +122,7 @@ impl Marker {
                 ],
                 tint: [tint.r, tint.g, tint.b, tint_alpha],
                 radius: l,
-                scale: MARK - h,
+                scale,
                 frost: s,
                 opacity: a,
             },
