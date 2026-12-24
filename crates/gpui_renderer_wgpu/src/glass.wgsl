@@ -4,7 +4,7 @@ struct Glass {
     bounds: vec4<f32>,   // x, y, width, height in the frame, px
     source: vec4<f32>,   // the copy's place in the frame (x, y) and its size, px
     tint: vec4<f32>,
-    radius: f32,
+    squeeze: f32,        // how much of what is around it its edges show
     scale: f32,
     frost: f32,          // 0 clear to 1 frosted
     opacity: f32,
@@ -41,8 +41,9 @@ fn blurred(px: vec2<f32>, blur: f32) -> vec4<f32> {
     return sum / total;
 }
 
-// The shape `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
-fn inside(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> vec3<f32> {
+// The pill `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
+fn inside(p: vec2<f32>, half_size: vec2<f32>) -> vec3<f32> {
+    let radius = min(half_size.x, half_size.y);
     let q = abs(p) - half_size + radius;
     let corner = max(q, vec2<f32>(0.0));
     let depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
@@ -59,28 +60,27 @@ fn inside(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> vec3<f32> {
 fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let half_size = glass.bounds.zw * 0.5;
     let span = min(half_size.x, half_size.y);
-    let radius = min(glass.radius, span);
     let p = frag.xy - glass.bounds.xy - half_size;
-    let shape = inside(p, half_size, radius);
+    let shape = inside(p, half_size);
     let normal = shape.xy;
     let depth = shape.z;
     let coverage = clamp(depth + 0.5, 0.0, 1.0) * glass.opacity;
 
     // Outside, it stands over the frame: a thin dark outline, and a soft shadow under it.
-    let below = inside(p - vec2<f32>(0.0, 3.5 * glass.scale), half_size, radius).z / glass.scale;
-    let outline = 0.4 * clamp(depth + 0.8 * glass.scale + 0.5, 0.0, 1.0);
-    let dark = 1.0 - (1.0 - outline) * (1.0 - 0.2 * smoothstep(-6.0, 5.0, below));
+    let below = inside(p - vec2<f32>(0.0, 3.5 * glass.scale), half_size).z / glass.scale;
+    let outline = 0.35 * clamp(depth + 0.6 * glass.scale + 0.5, 0.0, 1.0);
+    let dark = 1.0 - (1.0 - outline) * (1.0 - 0.15 * smoothstep(-6.0, 6.0, below));
     let ground = mix(read(frag.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0), dark * glass.opacity);
     if (coverage <= 0.0) {
         return ground;
     }
 
-    // The middle is flat. Towards the edge it shows more of what is around it, squeezed, and in
-    // the last of the rim it turns back in and mirrors what is near its middle.
+    // The middle is flat. Its last rim turns back in and mirrors what is near its middle, and
+    // before that it may show more of what is around it, squeezed.
     let along = max(depth, 0.0) / span;
-    let lip = max(1.0 - along / max(0.12, 1.9 * glass.scale / span), 0.0);
+    let lip = max(1.0 - along / max(0.22, 1.9 * glass.scale / span), 0.0);
     let squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
-    let reach = normal * span * (0.2 * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost);
+    let reach = normal * span * (glass.squeeze * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost);
     let split = mix(0.06, 0.03, glass.frost);
     let blur = mix(0.25, 3.0, glass.frost) * glass.scale;
     let middle = blurred(frag.xy + reach, blur);
@@ -102,7 +102,7 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     // Lit from above: a hairline, brightest along the top and the bottom.
     let lit = normal.y * normal.y;
     let hairline = 1.0 - smoothstep(0.3, 1.1, max(depth, 0.0) / glass.scale);
-    let light = hairline * (0.1 + 0.42 * lit * lit);
+    let light = hairline * (0.07 + 0.26 * lit * lit);
     color = mix(color, vec3<f32>(1.0), light);
     alpha = mix(alpha, 1.0, light);
 
