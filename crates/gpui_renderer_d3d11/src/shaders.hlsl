@@ -1472,59 +1472,69 @@ float4 glass_blurred(float2 px, float blur) {
     return sum / total;
 }
 
-float4 glass_fragment(float4 frag: SV_Position): SV_Target {
-    float2 half_size = glass_bounds.zw * 0.5;
-    float span = min(half_size.x, half_size.y);
-    float radius = min(glass_radius, span);
-    float2 p = frag.xy - glass_bounds.xy - half_size;
+// The shape `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
+float3 glass_inside(float2 p, float2 half_size, float radius) {
     float2 q = abs(p) - half_size + radius;
     float2 corner = max(q, 0.0);
     float depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
-    float coverage = saturate(depth + 0.5) * glass_opacity;
-
-    // Out from the nearest edge: along the corner's arc, or straight at a flat side.
+    // Along the corner's arc, or straight at a flat side.
     float2 normal = q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
     if (length(corner) > 0.0001) {
         normal = normalize(corner);
     }
     normal *= p >= 0.0 ? 1.0 : -1.0;
+    return float3(normal, depth);
+}
 
-    // A dome's edge: the middle is flat, and light bends hard only in the last of the
-    // rim, from further in, so the edge shows what is near the middle squeezed and mirrored.
-    float bevel = min(lerp(7.0, 6.0, glass_frost) * glass_scale, span * 0.85);
-    float rim = 1.0 - saturate(depth / bevel);
-    float bend = 1.0 - sqrt(1.0 - min(rim * rim, 0.9999));
-    float2 reach = normal * bend * min(span * lerp(1.3, 1.1, glass_frost), 18.0 * glass_scale);
-    float split = lerp(0.07, 0.03, glass_frost);
-    float blur = lerp(0.25, 1.6, glass_frost) * glass_scale;
-    // It makes what is under it a little smaller, so a track wider than the lens is tall still
-    // shows its edges.
-    float2 under = frag.xy + p * 0.3 - reach;
-    float4 middle = glass_blurred(under, blur);
+float4 glass_fragment(float4 frag: SV_Position): SV_Target {
+    float2 half_size = glass_bounds.zw * 0.5;
+    float span = min(half_size.x, half_size.y);
+    float radius = min(glass_radius, span);
+    float2 p = frag.xy - glass_bounds.xy - half_size;
+    float3 at = glass_inside(p, half_size, radius);
+    float2 normal = at.xy;
+    float depth = at.z;
+    float coverage = saturate(depth + 0.5) * glass_opacity;
+
+    // Outside, it stands over the frame: a thin dark outline, and a soft shadow under it.
+    float below = glass_inside(p - float2(0.0, 3.5 * glass_scale), half_size, radius).z / glass_scale;
+    float outline = 0.4 * saturate(depth + 0.8 * glass_scale + 0.5);
+    float dark = 1.0 - (1.0 - outline) * (1.0 - 0.2 * smoothstep(-6.0, 5.0, below));
+    float4 ground = lerp(glass_read(frag.xy), float4(0.0, 0.0, 0.0, 1.0), dark * glass_opacity);
+    if (coverage <= 0.0) {
+        return ground;
+    }
+
+    // The middle is flat. Towards the edge it shows more of what is around it, squeezed, and in
+    // the last of the rim it turns back in and mirrors what is near its middle.
+    float along = max(depth, 0.0) / span;
+    float lip = max(1.0 - along / max(0.12, 1.9 * glass_scale / span), 0.0);
+    float squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
+    float2 reach = normal * span * (0.2 * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost);
+    float split = lerp(0.06, 0.03, glass_frost);
+    float blur = lerp(0.25, 3.0, glass_frost) * glass_scale;
+    float4 middle = glass_blurred(frag.xy + reach, blur);
     float3 color = middle.rgb;
-    if (bend > 0.02) {
-        color.r = glass_blurred(under + reach * split, blur).r;
-        color.b = glass_blurred(under - reach * split, blur).b;
+    if (length(reach) * split > 0.1) {
+        color.r = glass_blurred(frag.xy + reach * (1.0 - split), blur).r;
+        color.b = glass_blurred(frag.xy + reach * (1.0 + split), blur).b;
     }
     float alpha = middle.a;
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
     color = clamp(lerp(luma, color, 1.1), 0.0, alpha);
 
-    color = lerp(color, glass_tint.rgb, glass_tint.a);
-    alpha = lerp(alpha, 1.0, glass_tint.a);
+    // Its own thickness shades it, from above and at the ends.
+    float shade = 0.2 * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
+        * (1.0 - max(normal.y, 0.0));
+    color = lerp(color, glass_tint.rgb, glass_tint.a) * (1.0 - shade);
+    alpha = lerp(lerp(alpha, 1.0, glass_tint.a), 1.0, shade);
 
-    // Lit from above: a hairline along the top and the bottom, with a soft glow inside it, giving
-    // way to shade at the ends.
+    // Lit from above: a hairline, brightest along the top and the bottom.
     float lit = normal.y * normal.y;
-    float inside = max(depth, 0.0) / glass_scale;
-    float hairline = 1.0 - smoothstep(0.4, 1.2, inside);
-    float shade = 0.25 * hairline * (1.0 - lit);
-    color *= 1.0 - shade;
-    alpha = lerp(alpha, 1.0, shade);
-    float glow = 0.14 * rim * rim * rim * lit;
-    float light = saturate(hairline * (0.16 + 0.54 * lit) + glow);
+    float hairline = 1.0 - smoothstep(0.3, 1.1, max(depth, 0.0) / glass_scale);
+    float light = hairline * (0.1 + 0.42 * lit * lit);
     color = lerp(color, 1.0, light);
     alpha = lerp(alpha, 1.0, light);
 
-    return lerp(glass_read(frag.xy), float4(color, alpha), coverage);
+    return lerp(ground, float4(color, alpha), coverage);
 }

@@ -41,60 +41,70 @@ fn blurred(px: vec2<f32>, blur: f32) -> vec4<f32> {
     return sum / total;
 }
 
+// The shape `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
+fn inside(p: vec2<f32>, half_size: vec2<f32>, radius: f32) -> vec3<f32> {
+    let q = abs(p) - half_size + radius;
+    let corner = max(q, vec2<f32>(0.0));
+    let depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
+    // Along the corner's arc, or straight at a flat side.
+    var normal = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+    if (length(corner) > 0.0001) {
+        normal = normalize(corner);
+    }
+    normal *= select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return vec3<f32>(normal, depth);
+}
+
 @fragment
 fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let half_size = glass.bounds.zw * 0.5;
     let span = min(half_size.x, half_size.y);
     let radius = min(glass.radius, span);
     let p = frag.xy - glass.bounds.xy - half_size;
-    let q = abs(p) - half_size + radius;
-    let corner = max(q, vec2<f32>(0.0));
-    let depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
+    let shape = inside(p, half_size, radius);
+    let normal = shape.xy;
+    let depth = shape.z;
     let coverage = clamp(depth + 0.5, 0.0, 1.0) * glass.opacity;
 
-    // Out from the nearest edge: along the corner's arc, or straight at a flat side.
-    var normal = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
-    if (length(corner) > 0.0001) {
-        normal = normalize(corner);
+    // Outside, it stands over the frame: a thin dark outline, and a soft shadow under it.
+    let below = inside(p - vec2<f32>(0.0, 3.5 * glass.scale), half_size, radius).z / glass.scale;
+    let outline = 0.4 * clamp(depth + 0.8 * glass.scale + 0.5, 0.0, 1.0);
+    let dark = 1.0 - (1.0 - outline) * (1.0 - 0.2 * smoothstep(-6.0, 5.0, below));
+    let ground = mix(read(frag.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0), dark * glass.opacity);
+    if (coverage <= 0.0) {
+        return ground;
     }
-    normal *= select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
 
-    // A dome's edge: the middle is flat, and light bends hard only in the last of the
-    // rim, from further in, so the edge shows what is near the middle squeezed and mirrored.
-    let bevel = min(mix(7.0, 6.0, glass.frost) * glass.scale, span * 0.85);
-    let rim = 1.0 - clamp(depth / bevel, 0.0, 1.0);
-    let bend = 1.0 - sqrt(1.0 - min(rim * rim, 0.9999));
-    let reach = normal * bend * min(span * mix(1.3, 1.1, glass.frost), 18.0 * glass.scale);
-    let split = mix(0.07, 0.03, glass.frost);
-    let blur = mix(0.25, 1.6, glass.frost) * glass.scale;
-    // It makes what is under it a little smaller, so a track wider than the lens is tall still
-    // shows its edges.
-    let under = frag.xy + p * 0.3 - reach;
-    let middle = blurred(under, blur);
+    // The middle is flat. Towards the edge it shows more of what is around it, squeezed, and in
+    // the last of the rim it turns back in and mirrors what is near its middle.
+    let along = max(depth, 0.0) / span;
+    let lip = max(1.0 - along / max(0.12, 1.9 * glass.scale / span), 0.0);
+    let squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
+    let reach = normal * span * (0.2 * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost);
+    let split = mix(0.06, 0.03, glass.frost);
+    let blur = mix(0.25, 3.0, glass.frost) * glass.scale;
+    let middle = blurred(frag.xy + reach, blur);
     var color = middle.rgb;
-    if (bend > 0.02) {
-        color.r = blurred(under + reach * split, blur).r;
-        color.b = blurred(under - reach * split, blur).b;
+    if (length(reach) * split > 0.1) {
+        color.r = blurred(frag.xy + reach * (1.0 - split), blur).r;
+        color.b = blurred(frag.xy + reach * (1.0 + split), blur).b;
     }
     var alpha = middle.a;
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     color = clamp(mix(vec3<f32>(luma), color, 1.1), vec3<f32>(0.0), vec3<f32>(alpha));
 
-    color = mix(color, glass.tint.rgb, glass.tint.a);
-    alpha = mix(alpha, 1.0, glass.tint.a);
+    // Its own thickness shades it, from above and at the ends.
+    let shade = 0.2 * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
+        * (1.0 - max(normal.y, 0.0));
+    color = mix(color, glass.tint.rgb, glass.tint.a) * (1.0 - shade);
+    alpha = mix(mix(alpha, 1.0, glass.tint.a), 1.0, shade);
 
-    // Lit from above: a hairline along the top and the bottom, with a soft glow inside it, giving
-    // way to shade at the ends.
+    // Lit from above: a hairline, brightest along the top and the bottom.
     let lit = normal.y * normal.y;
-    let inside = max(depth, 0.0) / glass.scale;
-    let hairline = 1.0 - smoothstep(0.4, 1.2, inside);
-    let shade = 0.25 * hairline * (1.0 - lit);
-    color *= 1.0 - shade;
-    alpha = mix(alpha, 1.0, shade);
-    let glow = 0.14 * rim * rim * rim * lit;
-    let light = clamp(hairline * (0.16 + 0.54 * lit) + glow, 0.0, 1.0);
+    let hairline = 1.0 - smoothstep(0.3, 1.1, max(depth, 0.0) / glass.scale);
+    let light = hairline * (0.1 + 0.42 * lit * lit);
     color = mix(color, vec3<f32>(1.0), light);
     alpha = mix(alpha, 1.0, light);
 
-    return mix(read(frag.xy), vec4<f32>(color, alpha), coverage);
+    return mix(ground, vec4<f32>(color, alpha), coverage);
 }
