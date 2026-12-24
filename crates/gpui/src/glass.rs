@@ -2,18 +2,25 @@
 //! its parent, or is painted with [`Window::paint_glass`]. The D3D11 and wgpu renderers draw it: they
 //! copy the frame drawn so far from under it and draw it back bent. Metal's draws none.
 
+use std::sync::Arc;
+
 use crate::{
-    Bounds, Canvas, ContentMask, DrawOrder, Hsla, IntoElement, Pixels, Rgba, ScaledPixels, Styled,
-    Window, canvas, px,
+    Bounds, Canvas, ContentMask, DrawOrder, Hsla, IntoElement, Pixels, Point, Rgba, ScaledPixels,
+    Styled, Window, canvas, px,
 };
 
 /// How far a glass reaches past its bounds, in logical pixels: room for its shadow, and for what
 /// its edge shows from around it.
 const HALO: f32 = 10.0;
 
+/// The most corners an outline has; the shaders' array is this long.
+const CORNERS: usize = 64;
+
 /// The look of a glass. As made it is a clear pill with nothing of its own.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Glass {
+    outline: Option<Arc<[Point<Pixels>]>>,
+    magnify: f32,
     corner_radius: Pixels,
     tint: Hsla,
     frost: f32,
@@ -24,6 +31,8 @@ pub struct Glass {
 impl Default for Glass {
     fn default() -> Self {
         Self {
+            outline: None,
+            magnify: 1.0,
             corner_radius: Pixels::MAX,
             tint: Hsla::transparent_black(),
             frost: 0.0,
@@ -38,6 +47,22 @@ impl Glass {
     /// are round, and is flat past that.
     pub fn corner_radius(mut self, radius: impl Into<Pixels>) -> Self {
         self.corner_radius = radius.into();
+        self
+    }
+
+    /// Any shape instead of a rounded rectangle: the corners of a polygon, in order either way round,
+    /// from the top left of what it fills. Round corners and arcs are several short sides; past 64
+    /// corners some are left out. [`Self::corner_radius`] is then only how far in it bends.
+    pub fn outline(mut self, corners: impl IntoIterator<Item = Point<Pixels>>) -> Self {
+        let corners: Vec<_> = corners.into_iter().collect();
+        let every = corners.len().div_ceil(CORNERS).max(1);
+        self.outline = (corners.len() > 2).then(|| corners.into_iter().step_by(every).collect());
+        self
+    }
+
+    /// How many times larger its middle shows what is behind it, 1 being as it is.
+    pub fn magnify(mut self, times: f32) -> Self {
+        self.magnify = times.max(1.0);
         self
     }
 
@@ -72,7 +97,7 @@ impl IntoElement for Glass {
     fn into_element(self) -> Self::Element {
         canvas(
             |_, _, _| {},
-            move |bounds, (), window, _| window.paint_glass(bounds, self),
+            move |bounds, (), window, _| window.paint_glass(bounds, self.clone()),
         )
         .absolute()
         .inset_0()
@@ -80,7 +105,7 @@ impl IntoElement for Glass {
 }
 
 /// A glass in a scene, in device pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 #[expect(missing_docs)]
 pub struct PaintedGlass {
     pub order: DrawOrder,
@@ -88,14 +113,15 @@ pub struct PaintedGlass {
     pub bounds: Bounds<ScaledPixels>,
     pub content_mask: ContentMask<ScaledPixels>,
     pub shape: Bounds<ScaledPixels>,
+    pub outline: Arc<[Point<ScaledPixels>]>,
     pub glass: Glass,
     pub scale: f32,
 }
 
 /// What a renderer's glass shader takes, laid out as its uniforms are: the shape, the copy's place
 /// in the frame and its size, the tint, then squeeze, scale, frost and opacity, then the corner
-/// radius.
-pub type GlassParams = [f32; 20];
+/// radius, how many corners the outline has and how much it magnifies, then those corners.
+pub type GlassParams = [f32; 20 + 2 * CORNERS];
 
 /// A part of a frame, in whole device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,18 +145,30 @@ pub struct GlassDraw {
 }
 
 impl PaintedGlass {
-    /// `glass` filling `shape`.
+    /// `glass` filling `shape`, or its outline from the top left of that.
     pub fn new(
-        shape: Bounds<ScaledPixels>,
+        mut shape: Bounds<ScaledPixels>,
         content_mask: ContentMask<ScaledPixels>,
         scale: f32,
         glass: Glass,
     ) -> Self {
+        let outline: Arc<[_]> = (glass.outline.as_deref().unwrap_or_default().iter())
+            .map(|corner| shape.origin + corner.scale(scale))
+            .collect();
+        if let Some(first) = outline.first() {
+            let (least, most) = outline
+                .iter()
+                .fold((*first, *first), |(least, most), corner| {
+                    (least.min(corner), most.max(corner))
+                });
+            shape = Bounds::from_corners(least, most);
+        }
         Self {
             order: 0,
             bounds: shape.dilate(px(HALO).scale(scale)),
             content_mask,
             shape,
+            outline,
             glass,
             scale,
         }
@@ -144,7 +182,8 @@ impl PaintedGlass {
         let (width, height) = (size.width.0, size.height.0);
         let radius = self.glass.corner_radius.scale(self.scale).0;
         let tint = Rgba::from(self.glass.tint);
-        let params = [
+        let mut params = [0.0; 20 + 2 * CORNERS];
+        params[..20].copy_from_slice(&[
             origin.x.0,
             origin.y.0,
             width,
@@ -162,10 +201,14 @@ impl PaintedGlass {
             self.glass.frost,
             self.glass.opacity,
             radius.min(width.min(height) / 2.0).max(1.0),
+            self.outline.len() as f32,
+            self.glass.magnify,
             0.0,
-            0.0,
-            0.0,
-        ];
+        ]);
+        for (slot, corner) in params[20..].chunks_exact_mut(2).zip(self.outline.iter()) {
+            slot[0] = corner.x.0;
+            slot[1] = corner.y.0;
+        }
         Some(GlassDraw {
             params,
             source,

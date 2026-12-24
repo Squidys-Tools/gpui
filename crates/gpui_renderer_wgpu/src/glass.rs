@@ -3,8 +3,8 @@
 
 use gpui::{GlassArea, GlassDraw, GlassParams};
 
-/// Slots of the uniform buffer; the largest offset alignment WebGPU allows.
-const SLOT: u64 = 256;
+/// Slots of the uniform buffer: room for the params, at the largest offset alignment WebGPU allows.
+const SLOT: u64 = (size_of::<GlassParams>() as u64).next_multiple_of(256);
 
 /// Draws glass. Made for the first frame that has any.
 pub(crate) struct GlassPainter {
@@ -157,7 +157,7 @@ impl GlassPainter {
                 queue.write_buffer(
                     &painter.params,
                     at as u64 * SLOT,
-                    bytemuck::bytes_of(&glass.params),
+                    bytemuck::cast_slice(&glass.params),
                 );
             }
         }
