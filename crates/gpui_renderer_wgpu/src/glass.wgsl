@@ -48,21 +48,36 @@ fn outline_corner(at: i32) -> vec2<f32> {
     return select(pair.xy, pair.zw, at % 2 == 1);
 }
 
-// The same as `inside`, for a glass with an outline of its own, `at` in the frame.
+// How far the outline turns at a corner, outward more than none, as the slope of a curve through it.
+// A sharp corner stays one.
+fn outline_slope(before: vec2<f32>, corner: vec2<f32>, after: vec2<f32>) -> f32 {
+    let one = corner - before;
+    let next = after - corner;
+    let turn = atan2(one.x * next.y - one.y * next.x, dot(one, next));
+    return select(turn * 0.5, 0.0, abs(turn) > 0.6);
+}
+
+// The same as `inside`, for a glass with an outline of its own, `at` in the frame. It is a curve
+// through the corners, which go round clockwise, so that no side of it is flat.
 fn inside_outline(at: vec2<f32>, count: i32) -> vec3<f32> {
     var nearest = 1e12;
     var away = vec2<f32>(0.0, 1.0);
     var side = -1.0;
+    var by = 0;
+    var along = 0.0;
     var start = outline_corner(count - 1);
     for (var i = 0; i < count; i++) {
         let to = outline_corner(i);
         let edge = to - start;
         let w = at - start;
-        let off = w - edge * clamp(dot(w, edge) / max(dot(edge, edge), 0.0001), 0.0, 1.0);
+        let part = clamp(dot(w, edge) / max(dot(edge, edge), 0.0001), 0.0, 1.0);
+        let off = w - edge * part;
         let apart = dot(off, off);
         if (apart < nearest) {
             nearest = apart;
             away = off;
+            by = i;
+            along = part;
         }
         // Crossing an edge on the way left goes in or out.
         if ((start.y > at.y) != (to.y > at.y) && at.x < edge.x * (at.y - start.y) / edge.y + start.x) {
@@ -71,7 +86,20 @@ fn inside_outline(at: vec2<f32>, count: i32) -> vec3<f32> {
         start = to;
     }
     let depth = sqrt(nearest);
-    return vec3<f32>(-side * away / max(depth, 0.001), side * depth);
+    let one = outline_corner((by + count - 1) % count);
+    let other = outline_corner(by);
+    let leaving = outline_slope(outline_corner((by + count - 2) % count), one, other);
+    let landing = outline_slope(one, other, outline_corner((by + 1) % count));
+    if ((along <= 0.0 && leaving == 0.0) || (along >= 1.0 && landing == 0.0)) {
+        return vec3<f32>(-side * away / max(depth, 0.001), side * depth);
+    }
+    let edge = other - one;
+    let reach = max(length(edge), 0.0001);
+    let back = 1.0 - along;
+    let bulge = reach * along * back * (leaving * back + landing * along);
+    let slope = leaving * back * (1.0 - 3.0 * along) + landing * along * (2.0 - 3.0 * along);
+    let straight = vec2<f32>(edge.y, -edge.x) / reach;
+    return vec3<f32>(normalize(straight - edge / reach * slope), side * depth + bulge);
 }
 
 // `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
