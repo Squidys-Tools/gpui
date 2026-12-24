@@ -4,6 +4,7 @@ use crate::DebugFrameOverlayMode;
 use crate::Inspector;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use crate::WindowDecorations;
+use crate::glass::{Glass, PaintedGlass};
 #[cfg(feature = "profiler")]
 use crate::profiler;
 use crate::subscription::SingleSubscriberSet;
@@ -5323,6 +5324,15 @@ impl Window {
             border_style: quad.border_style,
         };
         self.insert_quad(quad);
+    }
+
+    /// breve: see [`Window::paint_glass`].
+    pub(crate) fn insert_glass(&mut self, bounds: Bounds<Pixels>, glass: Glass) {
+        self.invalidator.debug_assert_paint();
+        let shape = self.snap_bounds(bounds);
+        let mask = self.snapped_content_mask();
+        let painted = PaintedGlass::new(shape, mask, self.scale_factor(), glass);
+        self.rendered_frame.insert_primitive(painted);
     }
 
     fn insert_quad(&mut self, quad: Quad) {

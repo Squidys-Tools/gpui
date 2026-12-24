@@ -843,6 +843,8 @@ impl MetalRenderer {
                     self.draw_native_views(range, instance_bindings, &command_encoder)
                 }
                 PrimitiveBatch::SubpixelSprites { .. } => unreachable!(),
+                // breve: glass is drawn on Windows and Linux only.
+                PrimitiveBatch::Glasses(_) => {}
             }
         }
 

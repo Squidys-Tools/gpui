@@ -1440,6 +1440,7 @@ cbuffer GlassParams: register(b2) {
     float glass_scale;
     float glass_frost;     // 0 clear to 1 frosted
     float glass_opacity;
+    float4 glass_corners;  // the corners' radius (x), px
 };
 
 // At the near end of the depth range, so the depth test always passes.
@@ -1472,9 +1473,9 @@ float4 glass_blurred(float2 px, float blur) {
     return sum / total;
 }
 
-// The pill `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
+// `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
 float3 glass_inside(float2 p, float2 half_size) {
-    float radius = min(half_size.x, half_size.y);
+    float radius = glass_corners.x;
     float2 q = abs(p) - half_size + radius;
     float2 corner = max(q, 0.0);
     float depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
@@ -1489,7 +1490,8 @@ float3 glass_inside(float2 p, float2 half_size) {
 
 float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     float2 half_size = glass_bounds.zw * 0.5;
-    float span = min(half_size.x, half_size.y);
+    float middle_in = min(half_size.x, half_size.y);
+    float span = min(2.0 * glass_corners.x, middle_in);
     float2 p = frag.xy - glass_bounds.xy - half_size;
     float3 at = glass_inside(p, half_size);
     float2 normal = at.xy;
@@ -1505,14 +1507,14 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
         return ground;
     }
 
-    // The middle is flat. Its last rim turns back in and mirrors what is near its middle, and
+    // The middle is flat. Its last rim turns back in and mirrors what is further in, and
     // before that it may show more of what is around it, squeezed.
-    float along = max(depth, 0.0) / span;
-    float lip = max(1.0 - along / max(0.22, 1.9 * glass_scale / span), 0.0);
+    float along = max(depth, 0.0) / glass_corners.x;
+    float lip = max(1.0 - max(depth, 0.0) / max(0.22 * span, 1.9 * glass_scale), 0.0);
     float squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
     float2 reach = normal * span * (glass_squeeze * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost);
     float split = lerp(0.06, 0.03, glass_frost);
-    float blur = lerp(0.25, 3.0, glass_frost) * glass_scale;
+    float blur = lerp(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass_frost) * glass_scale;
     float4 middle = glass_blurred(frag.xy + reach, blur);
     float3 color = middle.rgb;
     if (length(reach) * split > 0.1) {
@@ -1523,8 +1525,8 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
     color = clamp(lerp(luma, color, 1.1), 0.0, alpha);
 
-    // Its own thickness shades it, from above and at the ends.
-    float shade = 0.2 * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
+    // Its own thickness shades it, from above and at the ends: less the flatter it is.
+    float shade = 0.2 * glass_corners.x / middle_in * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
         * (1.0 - max(normal.y, 0.0));
     color = lerp(color, glass_tint.rgb, glass_tint.a) * (1.0 - shade);
     alpha = lerp(lerp(alpha, 1.0, glass_tint.a), 1.0, shade);
