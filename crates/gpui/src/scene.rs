@@ -8,8 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AtlasTextureId, AtlasTile, Background, Bounds, Corners, Edges, Hsla, Path, PathCurve, PathTile,
-    Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix, path::PathTiles,
+    AtlasTextureId, AtlasTile, Background, Bounds, Corners, Edges, Hsla, PaintedGlass, Path,
+    PathCurve, PathTile, Pixels, Point, ScaledPixels, TimedTransformation, TransformationMatrix,
+    path::PathTiles,
 };
 use smallvec::SmallVec;
 use std::{
@@ -89,6 +90,8 @@ pub struct Scene {
     native_view_paint_order: SmallVec<[(NativeViewId, HitboxId); 4]>,
     pub shadows: Vec<Shadow>,
     pub quads: Vec<Quad>,
+    /// breve: glass over what is painted before it.
+    pub glasses: Vec<PaintedGlass>,
     pub paths: Vec<PaintedPath>,
     pub underlines: Vec<Underline>,
     pub monochrome_sprites: Vec<MonochromeSprite>,
@@ -112,6 +115,7 @@ impl Scene {
         self.paths.clear();
         self.shadows.clear();
         self.quads.clear();
+        self.glasses.clear();
         self.underlines.clear();
         self.monochrome_sprites.clear();
         self.subpixel_sprites.clear();
@@ -152,6 +156,7 @@ impl Scene {
     pub fn len(&self) -> usize {
         self.shadows.len()
             + self.quads.len()
+            + self.glasses.len()
             + self.paths.len()
             + self.underlines.len()
             + self.monochrome_sprites.len()
@@ -291,6 +296,7 @@ impl Scene {
         match primitive {
             Primitive::Shadow(shadow) => self.shadows.push(Shadow { order, ..*shadow }),
             Primitive::Quad(quad) => self.quads.push(Quad { order, ..*quad }),
+            Primitive::Glass(glass) => self.glasses.push(PaintedGlass { order, ..*glass }),
             Primitive::Path(path) => {
                 let mut path = path.clone();
                 path.order = order;
@@ -391,6 +397,7 @@ impl Scene {
         let keys = &mut self.sort_keys;
         sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
         sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
+        sort_in_place(&mut self.glasses, keys, |glass| (glass.order, 0));
         self.paths.sort_by_key(|path| path.order);
         sort_in_place(&mut self.underlines, keys, |underline| (underline.order, 0));
         sort_in_place(&mut self.monochrome_sprites, keys, |sprite| {
@@ -451,6 +458,8 @@ impl Scene {
             shadows_iter: self.shadows.iter().peekable(),
             quads_start: 0,
             quads_iter: self.quads.iter().peekable(),
+            glasses_start: 0,
+            glasses_iter: self.glasses.iter().peekable(),
             paths_start: 0,
             paths_iter: self.paths.iter().peekable(),
             underlines_start: 0,
@@ -532,6 +541,7 @@ enum PrimitiveKind {
     Shadow,
     #[default]
     Quad,
+    Glass,
     Path,
     Underline,
     MonochromeSprite,
@@ -555,6 +565,7 @@ impl PrimitiveKind {
             Self::PolychromeSprite => Self::SubpixelSprite,
             kind @ (Self::Shadow
             | Self::Quad
+            | Self::Glass
             | Self::Path
             | Self::Underline
             | Self::Surface
@@ -660,6 +671,7 @@ impl OpenLayer {
 pub enum Primitive {
     Shadow(Shadow),
     Quad(Quad),
+    Glass(PaintedGlass),
     Path(PaintedPath),
     Underline(Underline),
     MonochromeSprite(MonochromeSprite),
@@ -675,6 +687,7 @@ impl Primitive {
         match self {
             Primitive::Shadow(_) => PrimitiveKind::Shadow,
             Primitive::Quad(_) => PrimitiveKind::Quad,
+            Primitive::Glass(_) => PrimitiveKind::Glass,
             Primitive::Path(_) => PrimitiveKind::Path,
             Primitive::Underline(_) => PrimitiveKind::Underline,
             Primitive::MonochromeSprite(_) => PrimitiveKind::MonochromeSprite,
@@ -689,6 +702,7 @@ impl Primitive {
         match self {
             Primitive::Shadow(shadow) => &shadow.bounds,
             Primitive::Quad(quad) => &quad.bounds,
+            Primitive::Glass(glass) => &glass.bounds,
             Primitive::Path(path) => &path.bounds,
             Primitive::Underline(underline) => &underline.bounds,
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
@@ -705,6 +719,7 @@ impl Primitive {
             Primitive::SubpixelSprite(sprite) => sprite.transformation,
             Primitive::Shadow(_)
             | Primitive::Quad(_)
+            | Primitive::Glass(_)
             | Primitive::Path(_)
             | Primitive::Underline(_)
             | Primitive::PolychromeSprite(_)
@@ -723,6 +738,7 @@ impl Primitive {
         match self {
             Primitive::Shadow(shadow) => &shadow.content_mask,
             Primitive::Quad(quad) => &quad.content_mask,
+            Primitive::Glass(glass) => &glass.content_mask,
             Primitive::Path(path) => &path.paint.content_mask,
             Primitive::Underline(underline) => &underline.content_mask,
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
@@ -746,6 +762,8 @@ struct BatchIterator<'a> {
     shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
     quads_start: usize,
     quads_iter: Peekable<slice::Iter<'a, Quad>>,
+    glasses_start: usize,
+    glasses_iter: Peekable<slice::Iter<'a, PaintedGlass>>,
     paths_start: usize,
     paths_iter: Peekable<slice::Iter<'a, PaintedPath>>,
     underlines_start: usize,
@@ -772,6 +790,10 @@ impl<'a> Iterator for BatchIterator<'a> {
                 PrimitiveKind::Shadow,
             ),
             (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
+            (
+                self.glasses_iter.peek().map(|glass| glass.order),
+                PrimitiveKind::Glass,
+            ),
             (
                 self.paths_iter.peek().map(|path| path.order),
                 PrimitiveKind::Path,
@@ -841,6 +863,20 @@ impl<'a> Iterator for BatchIterator<'a> {
                 }
                 self.quads_start = quads_end;
                 Some(PrimitiveBatch::Quads(quads_start..quads_end))
+            }
+            PrimitiveKind::Glass => {
+                let glasses_start = self.glasses_start;
+                let mut glasses_end = glasses_start + 1;
+                self.glasses_iter.next();
+                while self
+                    .glasses_iter
+                    .next_if(|glass| (glass.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    glasses_end += 1;
+                }
+                self.glasses_start = glasses_end;
+                Some(PrimitiveBatch::Glasses(glasses_start..glasses_end))
             }
             PrimitiveKind::Path => {
                 let paths_start = self.paths_start;
@@ -979,6 +1015,7 @@ impl<'a> Iterator for BatchIterator<'a> {
 pub enum PrimitiveBatch {
     Shadows(Range<usize>),
     Quads(Range<usize>),
+    Glasses(Range<usize>),
     Paths(Range<usize>),
     Underlines(Range<usize>),
     MonochromeSprites {
@@ -1004,6 +1041,7 @@ impl PrimitiveBatch {
         match self {
             Self::Shadows(range) => format!("shadows ({})", range.len()),
             Self::Quads(range) => format!("quads ({})", range.len()),
+            Self::Glasses(range) => format!("glasses ({})", range.len()),
             Self::Paths(range) => format!("paths ({})", range.len()),
             Self::Underlines(range) => format!("underlines ({})", range.len()),
             Self::MonochromeSprites { texture_id, range } => {
@@ -1051,6 +1089,12 @@ pub struct Quad {
 impl From<Quad> for Primitive {
     fn from(quad: Quad) -> Self {
         Primitive::Quad(quad)
+    }
+}
+
+impl From<PaintedGlass> for Primitive {
+    fn from(glass: PaintedGlass) -> Self {
+        Primitive::Glass(glass)
     }
 }
 
@@ -1376,7 +1420,7 @@ impl From<PaintedPath> for Primitive {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{point, size};
+    use crate::{Glass, point, size};
 
     fn square(x: f32) -> Bounds<ScaledPixels> {
         Bounds {
@@ -1403,6 +1447,33 @@ mod tests {
             thickness: ScaledPixels(1.),
             wavy: false.into(),
         }
+    }
+
+    #[test]
+    fn glass_is_drawn_over_what_is_painted_before_it_and_under_the_rest() {
+        let glass = |x: f32| {
+            let mask = ContentMask {
+                bounds: square(x).dilate(ScaledPixels(50.)),
+            };
+            PaintedGlass::new(square(x), mask, 1., Glass::default())
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(0.));
+        scene.insert_primitive(underline(0.));
+        // It reads what is close by its shape, too.
+        scene.insert_primitive(glass(15.));
+        scene.insert_primitive(quad(0.));
+        scene.insert_primitive(glass(0.));
+        assert_eq!(
+            batch_labels(&mut scene),
+            [
+                "quads (1)",
+                "underlines (1)",
+                "glasses (1)",
+                "quads (1)",
+                "glasses (1)"
+            ]
+        );
     }
 
     #[test]

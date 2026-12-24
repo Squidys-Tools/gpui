@@ -1,11 +1,10 @@
-//! breve: a control's glass. A control asks for it with a quad no real one looks like (`Marker`), and
-//! the frame drawn so far is copied from under it and drawn back bent, as through a lens. What a
-//! marker holds is the same in gpui_renderer_wgpu/src/glass.rs.
+//! breve: draws `gpui::Glass`: the frame drawn so far is copied from under it and drawn back bent, as
+//! through a lens.
 
-use std::{ops::Range, slice};
+use std::slice;
 
 use anyhow::{Context, Result};
-use gpui::{Hsla, Quad, Rgba};
+use gpui::{GlassDraw, GlassParams};
 use windows::Win32::Graphics::{
     Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
     Direct3D11::{
@@ -23,129 +22,6 @@ use super::{
     shader_resources::{ShaderModule, ShaderStage, shader_bytes},
     update_buffer,
 };
-
-/// A glass quad's `border_color`, on a quad with no border: `h` is this less the scale factor,
-/// `s` how frosted it is, `l` how much it squeezes in what is around it and `a` its opacity.
-const MARK: f32 = -100.0;
-
-/// How far past the glass its quad reaches on every side, in logical pixels: room for its shadow,
-/// and for what its edge shows from around it.
-const HALO: f32 = 10.0;
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Params {
-    bounds: [f32; 4],
-    source: [f32; 4],
-    tint: [f32; 4],
-    squeeze: f32,
-    scale: f32,
-    frost: f32,
-    opacity: f32,
-}
-
-/// Where a glass may draw, in whole px of the frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Area {
-    x: u32,
-    y: u32,
-    width: u32,
-    height: u32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Marker {
-    params: Params,
-    /// The part of the frame it copies.
-    source: Area,
-    /// The part it draws, with its content mask off.
-    visible: Area,
-}
-
-pub(super) fn is_marker(quad: &Quad) -> bool {
-    quad.border_color.h <= MARK
-}
-
-/// `range` of `quads` cut into runs of ordinary quads and single glass ones, in order.
-pub(super) fn runs(quads: &[Quad], range: Range<usize>) -> Vec<Range<usize>> {
-    let mut runs: Vec<Range<usize>> = Vec::new();
-    for at in range {
-        match runs.last_mut() {
-            Some(run) if !is_marker(&quads[at]) && !is_marker(&quads[run.start]) => {
-                run.end = at + 1;
-            }
-            _ => runs.push(at..at + 1),
-        }
-    }
-    runs
-}
-
-fn area(left: f32, top: f32, right: f32, bottom: f32, frame: [u32; 2]) -> Option<Area> {
-    let x = left.max(0.0) as u32;
-    let y = top.max(0.0) as u32;
-    let right = (right.max(0.0).ceil() as u32).min(frame[0]);
-    let bottom = (bottom.max(0.0).ceil() as u32).min(frame[1]);
-    (right > x && bottom > y).then(|| Area {
-        x,
-        y,
-        width: right - x,
-        height: bottom - y,
-    })
-}
-
-impl Marker {
-    /// The glass `quad` asks for in a `frame` this many px across, unless none of it shows.
-    pub(super) fn read(quad: &Quad, frame: [u32; 2]) -> Option<Self> {
-        if !is_marker(quad) {
-            return None;
-        }
-        let bounds = quad.bounds;
-        let left = bounds.origin.x.as_f32();
-        let top = bounds.origin.y.as_f32();
-        let right = left + bounds.size.width.as_f32();
-        let bottom = top + bounds.size.height.as_f32();
-        let mask = quad.content_mask.bounds;
-        let mask_left = mask.origin.x.as_f32();
-        let mask_top = mask.origin.y.as_f32();
-        let source = area(left, top, right, bottom, frame)?;
-        let visible = area(
-            left.max(mask_left),
-            top.max(mask_top),
-            right.min(mask_left + mask.size.width.as_f32()),
-            bottom.min(mask_top + mask.size.height.as_f32()),
-            frame,
-        )?;
-        let Hsla { h, s, l, a } = quad.border_color;
-        let scale = MARK - h;
-        let halo = HALO * scale;
-        let tint = Rgba::from(quad.background.as_solid()?);
-        // The tint was faded with its element as well as the glass, which fades it already.
-        let tint_alpha = if a > 0.0 { tint.a / a } else { 0.0 };
-        Some(Self {
-            params: Params {
-                bounds: [
-                    left + halo,
-                    top + halo,
-                    right - left - 2.0 * halo,
-                    bottom - top - 2.0 * halo,
-                ],
-                source: [
-                    source.x as f32,
-                    source.y as f32,
-                    source.width as f32,
-                    source.height as f32,
-                ],
-                tint: [tint.r, tint.g, tint.b, tint_alpha],
-                squeeze: l,
-                scale,
-                frost: s,
-                opacity: a,
-            },
-            source,
-            visible,
-        })
-    }
-}
 
 /// Draws glass. Made for the first frame that has any.
 pub(super) struct GlassPainter {
@@ -211,21 +87,21 @@ impl GlassPainter {
             )?,
             blend_state: create_opaque_blend_state(device)?,
             depth_stencil_state: create_depth_stencil_state(device, D3D11_DEPTH_WRITE_MASK_ZERO)?,
-            params: create_constant_buffer::<Params>(device)?,
+            params: create_constant_buffer::<GlassParams>(device)?,
             behind: Behind::new(device, 128, 64)?,
         })
     }
 
-    /// Draw `marker`'s glass over what is in `frame`. Leaves the viewport on the glass.
+    /// Draw `glass` over what is in `frame`. Leaves the viewport on the glass.
     pub(super) fn draw(
         &mut self,
         device: &ID3D11Device,
         device_context: &ID3D11DeviceContext,
         frame: &ID3D11Texture2D,
         sampler: &Option<ID3D11SamplerState>,
-        marker: &Marker,
+        glass: &GlassDraw,
     ) -> Result<()> {
-        let source = marker.source;
+        let source = glass.source;
         if self.behind.width < source.width || self.behind.height < source.height {
             self.behind = Behind::new(
                 device,
@@ -234,7 +110,7 @@ impl GlassPainter {
             )?;
         }
         let params = self.params.as_ref().context("glass params missing")?;
-        update_buffer(device_context, params, &[marker.params])?;
+        update_buffer(device_context, params, &[glass.params])?;
         let from = D3D11_BOX {
             left: source.x,
             top: source.y,
@@ -244,10 +120,10 @@ impl GlassPainter {
             back: 1,
         };
         let viewport = D3D11_VIEWPORT {
-            TopLeftX: marker.visible.x as f32,
-            TopLeftY: marker.visible.y as f32,
-            Width: marker.visible.width as f32,
-            Height: marker.visible.height as f32,
+            TopLeftX: glass.visible.x as f32,
+            TopLeftY: glass.visible.y as f32,
+            Width: glass.visible.width as f32,
+            Height: glass.visible.height as f32,
             MinDepth: 0.0,
             MaxDepth: 1.0,
         };

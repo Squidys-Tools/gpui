@@ -10,9 +10,10 @@ use std::{
 
 use anyhow::{Context, Result};
 use gpui::{
-    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedPath, PathCurve,
-    PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch, Quad, Scene, Shadow,
-    Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth, quad_depth_scale,
+    AtlasTextureId, DevicePixels, GpuSpecs, MonochromeSprite, PaintSurface, PaintedGlass,
+    PaintedPath, PathCurve, PathPaint, PathTile, PlatformAtlas, PolychromeSprite, PrimitiveBatch,
+    Quad, Scene, Shadow, Size, SubpixelSprite, Underline, WindowBackgroundAppearance, quad_depth,
+    quad_depth_scale,
 };
 use gpui_util::ResultExt;
 #[cfg(any(test, feature = "headless-renderer"))]
@@ -65,7 +66,7 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
-use glass::{GlassPainter, Marker};
+use glass::GlassPainter;
 
 use crate::FontRenderingParams;
 use crate::directx_atlas::DirectXAtlas;
@@ -537,7 +538,7 @@ impl D3D11Renderer {
     pub(crate) fn render(&mut self, scene: &Scene, clear_color: [f32; 4]) -> Result<()> {
         let depth_scale = quad_depth_scale(scene.quads.len());
         // breve: glass shows what is drawn before it, so its frame is drawn strictly in order.
-        let has_glass = scene.quads.iter().any(glass::is_marker);
+        let has_glass = !scene.glasses.is_empty();
         self.pre_draw(&clear_color, depth_scale, has_glass)?;
         self.upload_scene_buffers(scene)?;
 
@@ -575,10 +576,7 @@ impl D3D11Renderer {
 
             match batch {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
-                PrimitiveBatch::Quads(range) if has_glass => {
-                    quad_cursor += range.len() as u32;
-                    self.draw_quads_and_glass(&scene.quads, range)
-                }
+                PrimitiveBatch::Glasses(range) => self.draw_glasses(&scene.glasses[range]),
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
                     self.draw_quads(range.start, range.len())
@@ -913,14 +911,10 @@ impl D3D11Renderer {
         )
     }
 
-    /// breve: draws `range` of `quads` in order, each glass one over what came before it.
-    fn draw_quads_and_glass(&mut self, quads: &[Quad], range: Range<usize>) -> Result<()> {
-        for run in glass::runs(quads, range) {
-            if !glass::is_marker(&quads[run.start]) {
-                self.draw_quads(run.start, run.len())?;
-                continue;
-            }
-            let Some(marker) = Marker::read(&quads[run.start], [self.width, self.height]) else {
+    /// breve: draws each of `glasses` over what came before it. The next batch sets its own viewport.
+    fn draw_glasses(&mut self, glasses: &[PaintedGlass]) -> Result<()> {
+        for glass in glasses {
+            let Some(glass) = glass.draw([self.width, self.height]) else {
                 continue;
             };
             let devices = self.devices.as_ref().context("devices missing")?;
@@ -938,9 +932,8 @@ impl D3D11Renderer {
                 &devices.device_context,
                 frame,
                 &self.globals.sampler,
-                &marker,
+                &glass,
             )?;
-            self.set_viewport_depth_range(0.0, 1.0)?;
         }
         Ok(())
     }

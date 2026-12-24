@@ -1,0 +1,200 @@
+//! breve: glass, a lens over what the window has painted before it. A [`Glass`] is a child that fills
+//! its parent, or is painted with [`Window::paint_glass`]. The D3D11 and wgpu renderers draw it: they
+//! copy the frame drawn so far from under it and draw it back bent. Metal's draws none.
+
+use crate::{
+    Bounds, Canvas, ContentMask, DrawOrder, Hsla, IntoElement, Pixels, Rgba, ScaledPixels, Styled,
+    Window, canvas, px,
+};
+
+/// How far a glass reaches past its bounds, in logical pixels: room for its shadow, and for what
+/// its edge shows from around it.
+const HALO: f32 = 10.0;
+
+/// The look of a glass. As made it is a clear pill with nothing of its own.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glass {
+    corner_radius: Pixels,
+    tint: Hsla,
+    frost: f32,
+    squeeze: f32,
+    opacity: f32,
+}
+
+impl Default for Glass {
+    fn default() -> Self {
+        Self {
+            corner_radius: Pixels::MAX,
+            tint: Hsla::transparent_black(),
+            frost: 0.0,
+            squeeze: 0.0,
+            opacity: 1.0,
+        }
+    }
+}
+
+impl Glass {
+    /// Its corners, at most half its smaller side. It bends what is behind it as far in as they
+    /// are round, and is flat past that.
+    pub fn corner_radius(mut self, radius: impl Into<Pixels>) -> Self {
+        self.corner_radius = radius.into();
+        self
+    }
+
+    /// A colour over what shows through it.
+    pub fn tint(mut self, tint: impl Into<Hsla>) -> Self {
+        self.tint = tint.into();
+        self
+    }
+
+    /// How much it blurs what shows through it, from clear (0) to frosted (1).
+    pub fn frost(mut self, frost: f32) -> Self {
+        self.frost = frost;
+        self
+    }
+
+    /// How much its edges show of what is around it, as a share of its corners.
+    pub fn squeeze(mut self, squeeze: f32) -> Self {
+        self.squeeze = squeeze;
+        self
+    }
+
+    /// How much of it shows, its shadow too, from none (0) to all (1).
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+}
+
+impl IntoElement for Glass {
+    type Element = Canvas<()>;
+
+    fn into_element(self) -> Self::Element {
+        canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| window.paint_glass(bounds, self),
+        )
+        .absolute()
+        .inset_0()
+    }
+}
+
+/// A glass in a scene, in device pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(missing_docs)]
+pub struct PaintedGlass {
+    pub order: DrawOrder,
+    /// All it reads and draws: its shape and what is close around it.
+    pub bounds: Bounds<ScaledPixels>,
+    pub content_mask: ContentMask<ScaledPixels>,
+    pub shape: Bounds<ScaledPixels>,
+    pub glass: Glass,
+    pub scale: f32,
+}
+
+/// What a renderer's glass shader takes, laid out as its uniforms are: the shape, the copy's place
+/// in the frame and its size, the tint, then squeeze, scale, frost and opacity, then the corner
+/// radius.
+pub type GlassParams = [f32; 20];
+
+/// A part of a frame, in whole device pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[expect(missing_docs)]
+pub struct GlassArea {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// What a renderer does for one glass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlassDraw {
+    /// For its shader.
+    pub params: GlassParams,
+    /// The part of the frame it copies.
+    pub source: GlassArea,
+    /// The part it draws.
+    pub visible: GlassArea,
+}
+
+impl PaintedGlass {
+    /// `glass` filling `shape`.
+    pub fn new(
+        shape: Bounds<ScaledPixels>,
+        content_mask: ContentMask<ScaledPixels>,
+        scale: f32,
+        glass: Glass,
+    ) -> Self {
+        Self {
+            order: 0,
+            bounds: shape.dilate(px(HALO).scale(scale)),
+            content_mask,
+            shape,
+            glass,
+            scale,
+        }
+    }
+
+    /// How to draw it in a `frame` this many pixels across, unless none of it shows.
+    pub fn draw(&self, frame: [u32; 2]) -> Option<GlassDraw> {
+        let source = area(self.bounds, frame)?;
+        let visible = area(self.bounds.intersect(&self.content_mask.bounds), frame)?;
+        let Bounds { origin, size } = self.shape;
+        let (width, height) = (size.width.0, size.height.0);
+        let radius = self.glass.corner_radius.scale(self.scale).0;
+        let tint = Rgba::from(self.glass.tint);
+        let params = [
+            origin.x.0,
+            origin.y.0,
+            width,
+            height,
+            source.x as f32,
+            source.y as f32,
+            source.width as f32,
+            source.height as f32,
+            tint.r,
+            tint.g,
+            tint.b,
+            tint.a,
+            self.glass.squeeze,
+            self.scale,
+            self.glass.frost,
+            self.glass.opacity,
+            radius.min(width.min(height) / 2.0).max(1.0),
+            0.0,
+            0.0,
+            0.0,
+        ];
+        Some(GlassDraw {
+            params,
+            source,
+            visible,
+        })
+    }
+}
+
+fn area(bounds: Bounds<ScaledPixels>, frame: [u32; 2]) -> Option<GlassArea> {
+    let x = bounds.left().0.max(0.0) as u32;
+    let y = bounds.top().0.max(0.0) as u32;
+    let right = (bounds.right().0.max(0.0).ceil() as u32).min(frame[0]);
+    let bottom = (bounds.bottom().0.max(0.0).ceil() as u32).min(frame[1]);
+    (right > x && bottom > y).then(|| GlassArea {
+        x,
+        y,
+        width: right - x,
+        height: bottom - y,
+    })
+}
+
+impl Window {
+    /// Paint `glass` filling `bounds`, over what has been painted so far.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_glass(&mut self, bounds: Bounds<Pixels>, glass: Glass) {
+        let opacity = glass.opacity * self.element_opacity();
+        if opacity > 0.0 && !bounds.is_empty() {
+            self.insert_glass(bounds, glass.opacity(opacity));
+        }
+    }
+}

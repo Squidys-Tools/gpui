@@ -48,6 +48,7 @@ mod file_system;
 mod focus;
 mod geometry;
 mod gestures;
+mod glass;
 mod global;
 mod image_format;
 mod input;
@@ -207,6 +208,7 @@ pub use gestures::{
     GestureKinds, GestureTuning, NullPlatformGestures, OngoingScroll, PlatformGestures,
     ScrollPhysics,
 };
+pub use glass::{Glass, GlassArea, GlassDraw, GlassParams, PaintedGlass};
 pub use global::{Global, ReadGlobal, UpdateGlobal};
 pub use image_format::{ClipboardImagePreferences, ImageFormat, ImageFormatIter};
 pub use input::{ElementInputHandler, EntityInputHandler};

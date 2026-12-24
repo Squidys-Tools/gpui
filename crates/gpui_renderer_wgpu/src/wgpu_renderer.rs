@@ -1,4 +1,4 @@
-use crate::glass::{self, GlassPainter, Marker};
+use crate::glass::GlassPainter;
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -1557,13 +1557,12 @@ impl WgpuRendererCore {
             })?;
         let depth_scale = quad_depth_scale(scene.quads.len());
         // breve: glass shows what is drawn before it, so its frame is drawn strictly in order.
-        let markers: Vec<_> = scene
-            .quads
+        let glasses: Vec<_> = scene
+            .glasses
             .iter()
-            .filter(|quad| glass::is_marker(quad))
-            .map(|quad| Marker::read(quad, [size.width.0 as u32, size.height.0 as u32]))
+            .map(|glass| glass.draw([size.width.0 as u32, size.height.0 as u32]))
             .collect();
-        let has_glass = !markers.is_empty();
+        let has_glass = !glasses.is_empty();
         if has_glass {
             GlassPainter::prepare(
                 &mut self.glass,
@@ -1571,7 +1570,7 @@ impl WgpuRendererCore {
                 &self.resources.queue,
                 frame,
                 self.target_format,
-                &markers,
+                &glasses,
             );
         }
         let globals = GlobalParams {
@@ -1650,7 +1649,6 @@ impl WgpuRendererCore {
             let viewport_height = size.height.0 as f32;
             let mut quad_cursor: u32 = 0;
             let mut path_tile_cursor = 0;
-            let mut glass_cursor = 0;
             for batch in scene.batches() {
                 // Quad shaders assign each quad its own depth.
                 // In every other batch type, the depth is fixed to the position of the quad cursor.
@@ -1671,29 +1669,16 @@ impl WgpuRendererCore {
 
                 match batch {
                     // breve: each glass ends the pass, to copy what is drawn so far, and starts it again.
-                    PrimitiveBatch::Quads(range) if has_glass => {
-                        quad_cursor += range.len() as u32;
-                        for run in glass::runs(&scene.quads, range) {
-                            if !glass::is_marker(&scene.quads[run.start]) {
-                                self.draw_instances(
-                                    &instance_bindings.quads,
-                                    &self.resources().pipelines.quads,
-                                    instance_range(run),
-                                    &mut pass,
-                                );
-                                continue;
-                            }
-                            let slot = glass_cursor;
-                            glass_cursor += 1;
-                            let (Some(painter), Some(marker)) = (&self.glass, &markers[slot])
-                            else {
+                    PrimitiveBatch::Glasses(range) => {
+                        for slot in range {
+                            let (Some(painter), Some(glass)) = (&self.glass, &glasses[slot]) else {
                                 continue;
                             };
                             if let Some(queries) = queries.take() {
                                 queries.pass_ending(&mut pass);
                             }
                             drop(pass);
-                            painter.draw(&mut encoder, frame, frame_view, slot, marker);
+                            painter.draw(&mut encoder, frame, frame_view, slot, glass);
                             pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                                 label: Some("main_pass"),
                                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

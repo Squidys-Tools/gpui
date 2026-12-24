@@ -8,6 +8,7 @@ struct Glass {
     scale: f32,
     frost: f32,          // 0 clear to 1 frosted
     opacity: f32,
+    corners: vec4<f32>,  // the corners' radius (x), px
 }
 @group(0) @binding(0) var behind: texture_2d<f32>;
 @group(0) @binding(1) var linear_clamp: sampler;
@@ -41,9 +42,9 @@ fn blurred(px: vec2<f32>, blur: f32) -> vec4<f32> {
     return sum / total;
 }
 
-// The pill `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
+// `p` from the middle of a glass: which way out from its nearest edge is, and how far in.
 fn inside(p: vec2<f32>, half_size: vec2<f32>) -> vec3<f32> {
-    let radius = min(half_size.x, half_size.y);
+    let radius = glass.corners.x;
     let q = abs(p) - half_size + radius;
     let corner = max(q, vec2<f32>(0.0));
     let depth = radius - length(corner) - min(max(q.x, q.y), 0.0);
@@ -59,7 +60,8 @@ fn inside(p: vec2<f32>, half_size: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let half_size = glass.bounds.zw * 0.5;
-    let span = min(half_size.x, half_size.y);
+    let middle_in = min(half_size.x, half_size.y);
+    let span = min(2.0 * glass.corners.x, middle_in);
     let p = frag.xy - glass.bounds.xy - half_size;
     let shape = inside(p, half_size);
     let normal = shape.xy;
@@ -75,14 +77,14 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
         return ground;
     }
 
-    // The middle is flat. Its last rim turns back in and mirrors what is near its middle, and
+    // The middle is flat. Its last rim turns back in and mirrors what is further in, and
     // before that it may show more of what is around it, squeezed.
-    let along = max(depth, 0.0) / span;
-    let lip = max(1.0 - along / max(0.22, 1.9 * glass.scale / span), 0.0);
+    let along = max(depth, 0.0) / glass.corners.x;
+    let lip = max(1.0 - max(depth, 0.0) / max(0.22 * span, 1.9 * glass.scale), 0.0);
     let squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
     let reach = normal * span * (glass.squeeze * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost);
     let split = mix(0.06, 0.03, glass.frost);
-    let blur = mix(0.25, 3.0, glass.frost) * glass.scale;
+    let blur = mix(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass.frost) * glass.scale;
     let middle = blurred(frag.xy + reach, blur);
     var color = middle.rgb;
     if (length(reach) * split > 0.1) {
@@ -93,8 +95,8 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     color = clamp(mix(vec3<f32>(luma), color, 1.1), vec3<f32>(0.0), vec3<f32>(alpha));
 
-    // Its own thickness shades it, from above and at the ends.
-    let shade = 0.2 * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
+    // Its own thickness shades it, from above and at the ends: less the flatter it is.
+    let shade = 0.2 * glass.corners.x / middle_in * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
         * (1.0 - max(normal.y, 0.0));
     color = mix(color, glass.tint.rgb, glass.tint.a) * (1.0 - shade);
     alpha = mix(mix(alpha, 1.0, glass.tint.a), 1.0, shade);
