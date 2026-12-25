@@ -146,9 +146,15 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let lip = max(1.0 - max(depth, 0.0) / max(0.22 * span, 1.9 * glass.scale), 0.0);
     let squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
     let reach = normal * span * (glass.squeeze * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost);
-    let split = mix(0.06, 0.03, glass.frost);
-    let blur = mix(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass.frost) * glass.scale;
-    let seen = frag.xy - p * (1.0 - 1.0 / glass.corners.z) * smoothstep(0.0, 0.7, along);
+    let shrink = 1.0 - 1.0 / glass.corners.z;
+    let split = min(mix(0.06, 0.03, glass.frost), (1.2 - shrink) * glass.scale / max(length(reach), 1.0));
+    let seen = frag.xy - p * shrink * smoothstep(0.0, 0.7, along);
+    // Where a magnified middle gives way to the edge, several pixels go into one: softened, or fine
+    // text there would break into specks.
+    let rise = clamp(along / 0.7, 0.0, 1.0);
+    let squashed = length(p) * shrink * 6.0 * rise * (1.0 - rise) / (0.7 * glass.corners.x) + 4.0 * lip * shrink;
+    let soft = min(0.35 * squashed, 2.5);
+    let blur = max(mix(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass.frost) * glass.scale, soft);
     let middle = blurred(seen + reach, blur);
     var color = middle.rgb;
     if (length(reach) * split > 0.1) {

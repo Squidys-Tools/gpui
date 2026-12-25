@@ -1576,9 +1576,15 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     float lip = max(1.0 - max(depth, 0.0) / max(0.22 * span, 1.9 * glass_scale), 0.0);
     float squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
     float2 reach = normal * span * (glass_squeeze * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost);
-    float split = lerp(0.06, 0.03, glass_frost);
-    float blur = lerp(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass_frost) * glass_scale;
-    float2 seen = frag.xy - p * (1.0 - 1.0 / glass_corners.z) * smoothstep(0.0, 0.7, along);
+    float shrink = 1.0 - 1.0 / glass_corners.z;
+    float split = min(lerp(0.06, 0.03, glass_frost), (1.2 - shrink) * glass_scale / max(length(reach), 1.0));
+    float2 seen = frag.xy - p * shrink * smoothstep(0.0, 0.7, along);
+    // Where a magnified middle gives way to the edge, several pixels go into one: softened, or fine
+    // text there would break into specks.
+    float rise = clamp(along / 0.7, 0.0, 1.0);
+    float squashed = length(p) * shrink * 6.0 * rise * (1.0 - rise) / (0.7 * glass_corners.x) + 4.0 * lip * shrink;
+    float soft = min(0.35 * squashed, 2.5);
+    float blur = max(lerp(0.25 * clamp(length(reach), 0.0, 1.0), 3.0, glass_frost) * glass_scale, soft);
     float4 middle = glass_blurred(seen + reach, blur);
     float3 color = middle.rgb;
     if (length(reach) * split > 0.1) {
