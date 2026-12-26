@@ -35,18 +35,14 @@ use crate::{Bar, Outline};
 use gpui_util::ResultExt as _;
 
 const SHADER: &str = include_str!("../../shaders/lens.hlsl");
-/// The soft round bevel: how far in from the edge it curves and how far the very edge bends
-/// what is behind it, both in logical pixels.
+/// How far in from the edge the soft round bevel curves, in logical pixels.
 const BEVEL: f32 = 36.0;
-const STRENGTH: f32 = 34.0;
-/// The colour split at the edge, as a share of the bend.
-const DISPERSION: f32 = 0.08;
 /// Mip levels of the screen read: enough for the blur's level and the taps around it.
 const MIPS: u32 = 6;
 /// `D3DCOMPILE_OPTIMIZATION_LEVEL3`.
 const OPTIMIZE: u32 = 1 << 15;
 
-/// The petals' shader, which only separate petals need: compiling it takes a third of a second.
+/// The shader of a cut panel, which only that needs: compiling it takes a third of a second.
 static PETALS: OnceLock<Option<Vec<u8>>> = OnceLock::new();
 
 fn petals() -> Option<&'static [u8]> {
@@ -57,8 +53,8 @@ fn petals() -> Option<&'static [u8]> {
     .as_deref()
 }
 
-/// Compile the petals' shader ahead of the first window that needs it, on a thread of its own.
-pub fn ready_petals() {
+/// Compile the shader a [`Cut`](crate::Cut) needs ahead of the first window that needs it, on a thread of its own.
+pub fn ready_cuts() {
     if PETALS.get().is_none() {
         (std::thread::Builder::new().name("glass-petals".into()))
             .spawn(|| petals().is_some())
@@ -69,7 +65,7 @@ pub fn ready_petals() {
 /// `Params` in lens.hlsl.
 #[repr(C)]
 struct Params {
-    lens: [f32; 24],
+    lens: [f32; 28],
     petals: Packed,
 }
 
@@ -368,6 +364,7 @@ impl Painter {
             drop,
             melted,
         } = placed.capsule;
+        let finish = placed.finish.limited();
         let lens = [
             (source.rect.right - source.rect.left) as f32,
             (source.rect.bottom - source.rect.top) as f32,
@@ -380,9 +377,9 @@ impl Painter {
             radius,
             placed.scale,
             if placed.panel { 0.0 } else { BEVEL },
-            STRENGTH,
+            finish.bend,
             placed.blur * placed.scale,
-            DISPERSION,
+            finish.fringe,
             placed.capsule_blur * placed.scale,
             melted,
             capsule.x,
@@ -393,13 +390,17 @@ impl Painter {
             drop.y,
             drop.width,
             drop.height,
+            finish.light,
+            finish.shade,
+            finish.color,
+            0.0,
         ];
         let params = Params {
             lens,
-            petals: placed.petals.unwrap_or([[0.0; 4]; _]),
+            petals: placed.cut.unwrap_or([[0.0; 4]; _]),
         };
         let gpu = &*self.gpu;
-        let pixel = match placed.petals {
+        let pixel = match placed.cut {
             Some(_) => gpu.petals()?,
             None => &gpu.pixel,
         };

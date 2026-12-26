@@ -6,7 +6,7 @@
 
 mod host;
 mod lens;
-pub use lens::{ready_petals, snapshot};
+pub use lens::{ready_cuts, snapshot};
 mod live;
 
 use gpui::Window;
@@ -17,7 +17,7 @@ use windows::core::Error;
 use self::host::{Host, HostShape};
 use self::lens::{Holder, Lens};
 use self::live::{Live, LiveShape};
-use crate::{Bar, Kind, Outline, Petals, Place};
+use crate::{Bar, Cut, Kind, Outline, Place};
 
 /// How much more saturated the glass is than the desktop behind it, as Droppy's glass borrows the
 /// colour behind it rather than greying it.
@@ -112,9 +112,9 @@ impl DesktopGlass {
         self.lens.is_some()
     }
 
-    /// Whether the panel's glass can be separate petals ([`Shape::set_petals`]).
-    pub fn has_petals(&self) -> bool {
-        self.lens.as_ref().is_some_and(Lens::has_petals)
+    /// Whether the panel's glass can be cut ([`Shape::set_cut`]).
+    pub fn can_cut(&self) -> bool {
+        self.lens.as_ref().is_some_and(Lens::can_cut)
     }
 
     /// The compositor glass is behind every window that has a [`DesktopGlass`].
@@ -175,11 +175,11 @@ pub struct Shape {
 }
 
 impl Shape {
-    /// Draw `petals` in the panel's place, if any, from a task: drawing may move the lens's window.
-    pub fn set_petals(&self, petals: Option<Petals>, cx: &mut gpui::App) {
+    /// Draw the panel's glass as `cut`, round the middle of its outline, or whole, from a task: drawing may move the lens's window.
+    pub fn set_cut(&self, cut: Option<Cut>, cx: &mut gpui::App) {
         if let Some(lens) = self.lens.clone() {
-            lens.set_petals(petals);
-            cx.spawn(async move |_| lens.draw_petals()).detach();
+            lens.set_cut(cut);
+            cx.spawn(async move |_| lens.draw_cut()).detach();
         }
     }
 

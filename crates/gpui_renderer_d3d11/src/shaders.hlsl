@@ -1440,7 +1440,9 @@ cbuffer GlassParams: register(b2) {
     float glass_scale;
     float glass_frost;     // 0 clear to 1 frosted
     float glass_opacity;
-    float4 glass_corners;  // the corners' radius, px, the outline's corners, how much it magnifies
+    float4 glass_corners;  // the corners' radius, px, the outline's corners, how much it magnifies, and
+                           // how much its colours split, 1 as made
+    float4 glass_finish;   // how much it bends, and its light, shade and colour, 1 as made
     float4 glass_outline[32];  // those corners in the frame, px, two in each
 };
 
@@ -1565,7 +1567,8 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     float below = glass_inside(p - float2(0.0, 3.5 * glass_scale), half_size).z / glass_scale;
     float outline = 0.35 * saturate(depth + 0.6 * glass_scale + 0.5);
     float dark = 1.0 - (1.0 - outline) * (1.0 - 0.15 * smoothstep(-6.0, 6.0, below));
-    float4 ground = lerp(glass_read(frag.xy), float4(0.0, 0.0, 0.0, 1.0), dark * glass_opacity);
+    float shadow = min(dark * glass_finish.z, 1.0);
+    float4 ground = lerp(glass_read(frag.xy), float4(0.0, 0.0, 0.0, 1.0), shadow * glass_opacity);
     if (coverage <= 0.0) {
         return ground;
     }
@@ -1575,9 +1578,10 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     float along = max(depth, 0.0) / glass_corners.x;
     float lip = max(1.0 - max(depth, 0.0) / max(0.22 * span, 1.9 * glass_scale), 0.0);
     float squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
-    float2 reach = normal * span * (glass_squeeze * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost);
+    float2 reach = normal * span * (glass_squeeze * squeeze - 0.45 * lip * lip) * lerp(1.0, 0.5, glass_frost)
+        * glass_finish.x;
     float shrink = 1.0 - 1.0 / glass_corners.z;
-    float split = min(lerp(0.06, 0.03, glass_frost), (1.2 - shrink) * glass_scale / max(length(reach), 1.0));
+    float split = min(lerp(0.06, 0.03, glass_frost) * glass_corners.w, (1.2 - shrink) * glass_scale / max(length(reach), 1.0));
     float2 seen = frag.xy - p * shrink * smoothstep(0.0, 0.7, along);
     // Where a magnified middle gives way to the edge, several pixels go into one: softened, or fine
     // text there would break into specks.
@@ -1593,18 +1597,18 @@ float4 glass_fragment(float4 frag: SV_Position): SV_Target {
     }
     float alpha = middle.a;
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
-    color = clamp(lerp(luma, color, 1.1), 0.0, alpha);
+    color = clamp(lerp(luma, color, 1.1 * glass_finish.w), 0.0, alpha);
 
     // Its own thickness shades it, from above and at the ends: less the flatter it is.
     float shade = 0.2 * glass_corners.x / middle_in * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
-        * (1.0 - max(normal.y, 0.0));
+        * (1.0 - max(normal.y, 0.0)) * glass_finish.z;
     color = lerp(color, glass_tint.rgb, glass_tint.a) * (1.0 - shade);
     alpha = lerp(lerp(alpha, 1.0, glass_tint.a), 1.0, shade);
 
     // Lit from above: a hairline, brightest along the top and the bottom.
     float lit = normal.y * normal.y;
     float hairline = 1.0 - smoothstep(0.3, 1.1, max(depth, 0.0) / glass_scale);
-    float light = hairline * (0.07 + 0.26 * lit * lit);
+    float light = hairline * (0.07 + 0.26 * lit * lit) * glass_finish.y;
     color = lerp(color, 1.0, light);
     alpha = lerp(alpha, 1.0, light);
 

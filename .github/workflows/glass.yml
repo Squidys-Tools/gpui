@@ -4,7 +4,7 @@ name: Glass
 on:
   push:
     branches: ['breve*']
-    paths: ['crates/gpui_glass/**', 'crates/gpui/src/glass.rs', '.github/workflows/glass.yml']
+    paths: ['crates/gpui_glass/**', 'crates/gpui/src/glass.rs', 'crates/gpui_renderer_wgpu/src/glass*', '.github/workflows/glass.yml']
 
 permissions:
   contents: read

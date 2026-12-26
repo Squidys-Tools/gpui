@@ -1,10 +1,10 @@
 //! Drawing the lens: the pipeline, the parameters the shader takes, and a surface to draw on.
 
-use crate::Outline;
 use crate::petals::Packed;
+use crate::{Finish, Outline};
 use bytemuck::{Pod, Zeroable};
 
-use super::{BEVEL, DISPERSION, FORMAT, Gpu, STRENGTH, Source, failed};
+use super::{BEVEL, FORMAT, Gpu, Source, failed};
 use crate::linux::Error;
 
 impl Outline {
@@ -32,8 +32,9 @@ pub struct Placed {
     /// glass (1); none has no height.
     pub drop: Outline,
     pub melted: f32,
-    /// Separate petals round a panel's middle in place of the whole of it.
-    pub petals: Option<Packed>,
+    /// What a panel is cut to, in place of the whole of it.
+    pub cut: Option<Packed>,
+    pub finish: Finish,
 }
 
 /// `Params` in lens.wgsl.
@@ -46,13 +47,14 @@ struct Params {
     radius: f32,
     scale: f32,
     bevel: f32,
-    strength: f32,
+    bending: f32,
     blur: f32,
-    dispersion: f32,
+    fringe: f32,
     capsule_blur: f32,
     melted: f32,
     capsule: [f32; 4],
     drop: [f32; 4],
+    finish: [f32; 4],
     petals: Packed,
 }
 
@@ -150,6 +152,7 @@ impl Gpu {
             height,
             radius,
         } = placed.outline;
+        let finish = placed.finish.limited();
         let params = Params {
             source_size: [source.size.0 as f32, source.size.1 as f32],
             origin: [placed.origin.0 as f32, placed.origin.1 as f32],
@@ -157,14 +160,15 @@ impl Gpu {
             radius,
             scale: placed.scale,
             bevel: if placed.panel { 0.0 } else { BEVEL },
-            strength: STRENGTH,
+            bending: finish.bend,
             blur: placed.blur * placed.scale,
-            dispersion: DISPERSION,
+            fringe: finish.fringe,
             capsule_blur: placed.capsule_blur * placed.scale,
             melted: placed.melted,
             capsule: placed.capsule.edges(),
             drop: placed.drop.edges(),
-            petals: placed.petals.unwrap_or(Packed::zeroed()),
+            finish: [finish.light, finish.shade, finish.color, 0.0],
+            petals: placed.cut.unwrap_or(Packed::zeroed()),
         };
         // One per draw: a lens window drawing while another is, on the one queue, can't share it.
         let uniforms = self.device.create_buffer(&wgpu::BufferDescriptor {

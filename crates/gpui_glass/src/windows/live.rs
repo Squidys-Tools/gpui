@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::DirectComposition::{
     DCOMPOSITION_BORDER_MODE_SOFT, DCompositionCreateDevice3, IDCompositionDesktopDevice,
     IDCompositionDevice3, IDCompositionGaussianBlurEffect, IDCompositionRectangleClip,
-    IDCompositionTarget, IDCompositionVisual, IDCompositionVisual2,
+    IDCompositionSaturationEffect, IDCompositionTarget, IDCompositionVisual, IDCompositionVisual2,
 };
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAK, DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute, DwmUnregisterThumbnail,
@@ -318,6 +318,8 @@ fn pane(
             clip,
             source,
             blur,
+            saturation,
+            vivid: Cell::new(1.0),
             blurred: Cell::new(0.0),
             shown: Cell::new(None),
             last: Cell::new(None),
@@ -337,7 +339,10 @@ struct Parts {
     /// The copy's own clip, in virtual-screen coordinates.
     source: IDCompositionRectangleClip,
     blur: IDCompositionGaussianBlurEffect,
-    /// The blur's deviation it was last set to, physical pixels: the *Glass* setting's at the scale.
+    saturation: IDCompositionSaturationEffect,
+    /// How vivid it was last set to be, as a share of [`SATURATION`].
+    vivid: Cell<f32>,
+    /// The blur's deviation it was last set to, physical pixels: the look's at the scale.
     blurred: Cell<f32>,
     /// The virtual screen and scale the copy was last made for.
     shown: Cell<Option<(RECT, f32)>>,
@@ -387,7 +392,15 @@ impl LiveShape {
                 .ok()
                 .log_err();
             }
-            let blur = crate::blur().window * scale;
+            let look = crate::look();
+            let vivid = look.finish.limited().color;
+            if parts.vivid.replace(vivid) != vivid {
+                parts
+                    .saturation
+                    .SetSaturation2(SATURATION * vivid)
+                    .log_err();
+            }
+            let blur = look.blur.window * scale;
             if parts.blurred.replace(blur) != blur {
                 parts.blur.SetStandardDeviation2(blur).log_err();
             }

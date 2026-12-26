@@ -13,7 +13,7 @@ use super::gpu::{Gpu, Painter, Placed, Source};
 use super::link::{Link, Parent};
 use super::subsurface::Subsurface;
 use crate::area::{behind, hanging};
-use crate::{Bar, Outline, Petals, Place, Rect};
+use crate::{Bar, Cut, Outline, Place, Rect};
 
 thread_local! {
     /// The device and shaders, made once: compiling them is most of a lens's cost.
@@ -116,9 +116,9 @@ impl Lens {
         outline: Outline,
         capsule: Bar,
         panel: bool,
-        petals: Option<&Petals>,
+        cut: Option<&Cut>,
     ) -> bool {
-        let drawn = self.draw(origin, size, scale, outline, capsule, panel, petals);
+        let drawn = self.draw(origin, size, scale, outline, capsule, panel, cut);
         if let Err(why) = &drawn {
             log::info!("lens glass failed ({why})");
             self.hide();
@@ -135,7 +135,7 @@ impl Lens {
         outline: Outline,
         capsule: Bar,
         panel: bool,
-        petals: Option<&Petals>,
+        cut: Option<&Cut>,
     ) -> Result<(), String> {
         let origin = if hangs(outline) {
             // Hanging from the top edge, where the compositor centres it itself.
@@ -145,18 +145,20 @@ impl Lens {
             origin
         };
         let (read, reading) = self.source.as_ref().ok_or("no reading")?;
+        let look = crate::look();
         let placed = Placed {
             origin: (origin.0 - reading.left, origin.1 - reading.top),
             size: (size.0.max(1) as u32, size.1.max(1) as u32),
             scale,
             outline: outline,
-            blur: crate::blur().lens(panel),
+            blur: look.blur.lens(panel),
             panel,
             capsule: capsule.outline,
-            capsule_blur: crate::blur().capsule,
+            capsule_blur: look.blur.capsule,
             drop: capsule.drop,
             melted: capsule.melted,
-            petals: petals.map(|petals| petals.packed(scale)),
+            cut: cut.map(|cut| cut.packed(scale)),
+            finish: look.finish,
         };
         if self.drawn == Some(placed) {
             return Ok(());
@@ -187,7 +189,8 @@ impl Lens {
             capsule_blur: 0.0,
             drop: Outline::default(),
             melted: 0.0,
-            petals: None,
+            cut: None,
+            finish: crate::Finish::MADE,
         };
         self.subsurface.show(clear.size, clear.scale);
         if let Err(why) = self.painter.draw(&read, clear) {

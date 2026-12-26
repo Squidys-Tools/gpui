@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod linux {
     use gpui_glass::Rect;
     use gpui_glass::capture::{Image, detect, read};
-    use gpui_glass::{Gpu, Outline, Placed};
+    use gpui_glass::{Finish, Gpu, Outline, Placed};
 
     const REACH: (u32, u32) = (1000, 400);
 
@@ -84,7 +84,8 @@ mod linux {
             capsule_blur: 1.0,
             drop: Outline::default(),
             melted: 0.0,
-            petals: None,
+            cut: None,
+            finish: Finish::MADE,
         };
         let lens = gpu.render(&source, placed)?;
 

@@ -8,7 +8,9 @@ struct Glass {
     scale: f32,
     frost: f32,          // 0 clear to 1 frosted
     opacity: f32,
-    corners: vec4<f32>,  // the corners' radius, px, the outline's corners, how much it magnifies
+    corners: vec4<f32>,  // the corners' radius, px, the outline's corners, how much it magnifies, and
+                         // how much its colours split, 1 as made
+    finish: vec4<f32>,   // how much it bends, and its light, shade and colour, 1 as made
     outline: array<vec4<f32>, 32>,  // those corners in the frame, px, two in each
 }
 @group(0) @binding(0) var behind: texture_2d<f32>;
@@ -135,7 +137,8 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let below = inside(p - vec2<f32>(0.0, 3.5 * glass.scale), half_size).z / glass.scale;
     let outline = 0.35 * clamp(depth + 0.6 * glass.scale + 0.5, 0.0, 1.0);
     let dark = 1.0 - (1.0 - outline) * (1.0 - 0.15 * smoothstep(-6.0, 6.0, below));
-    let ground = mix(read(frag.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0), dark * glass.opacity);
+    let shadow = min(dark * glass.finish.z, 1.0);
+    let ground = mix(read(frag.xy), vec4<f32>(0.0, 0.0, 0.0, 1.0), shadow * glass.opacity);
     if (coverage <= 0.0) {
         return ground;
     }
@@ -145,9 +148,10 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     let along = max(depth, 0.0) / glass.corners.x;
     let lip = max(1.0 - max(depth, 0.0) / max(0.22 * span, 1.9 * glass.scale), 0.0);
     let squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
-    let reach = normal * span * (glass.squeeze * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost);
+    let reach = normal * span * (glass.squeeze * squeeze - 0.45 * lip * lip) * mix(1.0, 0.5, glass.frost)
+        * glass.finish.x;
     let shrink = 1.0 - 1.0 / glass.corners.z;
-    let split = min(mix(0.06, 0.03, glass.frost), (1.2 - shrink) * glass.scale / max(length(reach), 1.0));
+    let split = min(mix(0.06, 0.03, glass.frost) * glass.corners.w, (1.2 - shrink) * glass.scale / max(length(reach), 1.0));
     let seen = frag.xy - p * shrink * smoothstep(0.0, 0.7, along);
     // Where a magnified middle gives way to the edge, several pixels go into one: softened, or fine
     // text there would break into specks.
@@ -163,18 +167,18 @@ fn fs_glass(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     }
     var alpha = middle.a;
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    color = clamp(mix(vec3<f32>(luma), color, 1.1), vec3<f32>(0.0), vec3<f32>(alpha));
+    color = clamp(mix(vec3<f32>(luma), color, 1.1 * glass.finish.w), vec3<f32>(0.0), vec3<f32>(alpha));
 
     // Its own thickness shades it, from above and at the ends: less the flatter it is.
     let shade = 0.2 * glass.corners.x / middle_in * smoothstep(0.0, 0.25, along) * (1.0 - smoothstep(0.25, 0.95, along))
-        * (1.0 - max(normal.y, 0.0));
+        * (1.0 - max(normal.y, 0.0)) * glass.finish.z;
     color = mix(color, glass.tint.rgb, glass.tint.a) * (1.0 - shade);
     alpha = mix(mix(alpha, 1.0, glass.tint.a), 1.0, shade);
 
     // Lit from above: a hairline, brightest along the top and the bottom.
     let lit = normal.y * normal.y;
     let hairline = 1.0 - smoothstep(0.3, 1.1, max(depth, 0.0) / glass.scale);
-    let light = hairline * (0.07 + 0.26 * lit * lit);
+    let light = hairline * (0.07 + 0.26 * lit * lit) * glass.finish.y;
     color = mix(color, vec3<f32>(1.0), light);
     alpha = mix(alpha, 1.0, light);
 
