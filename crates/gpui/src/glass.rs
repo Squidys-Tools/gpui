@@ -107,7 +107,7 @@ impl IntoElement for Glass {
     fn into_element(self) -> Self::Element {
         canvas(
             |_, _, _| {},
-            move |bounds, (), window, _| window.paint_glass(bounds, self.clone()),
+            move |bounds, (), window, _| window.paint_glass(bounds, self),
         )
         .absolute()
         .inset_0()

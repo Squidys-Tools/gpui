@@ -6,6 +6,10 @@
 [![Docs](https://docs.rs/gpui/badge.svg)](https://docs.rs/gpui)
 [![Discord](https://img.shields.io/badge/discord-%23gpui-7389D8.svg?logo=discord&logoColor=ffffff)](https://discord.com/invite/zedindustries)
 
+> [!NOTE]
+> This is [Breve](https://github.com/squidys-tools/breve)'s fork. Its `breve` branch adds liquid glass for Windows and
+> Linux: see [gpui_glass](crates/gpui_glass/README.md).
+
 ## What is GPUI?
 
 GPUI is a GPU-accelerated UI framework for Rust from the creators of [Zed](https://zed.dev) and [Delta](https://delta.dev). It runs natively on macOS, Windows, Linux, and FreeBSD, and in the browser via WebAssembly. iOS support is experimental. GPUI is free and open source under Apache-2.0.
