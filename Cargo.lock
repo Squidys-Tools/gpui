@@ -2259,6 +2259,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_glass"
+version = "0.3.0"
+dependencies = [
+ "async-channel",
+ "bytemuck",
+ "gpui",
+ "gpui_platform",
+ "gpui_platform_linux",
+ "gpui_util",
+ "image",
+ "log",
+ "naga",
+ "pollster 1.0.3",
+ "raw-window-handle",
+ "rustix",
+ "serde",
+ "thiserror 2.0.21",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "wgpu",
+ "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-numerics",
+ "x11rb",
+ "zbus 5.19.0",
+]
+
+[[package]]
 name = "gpui_http_client"
 version = "0.3.0"
 dependencies = [

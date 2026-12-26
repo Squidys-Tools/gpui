@@ -1,0 +1,82 @@
+[package]
+name = "gpui_glass"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MIT"
+description = "Liquid glass behind and inside GPUI windows, on Windows and Linux"
+repository.workspace = true
+homepage.workspace = true
+keywords = ["gpui", "glass", "blur", "windows", "wayland"]
+categories = ["gui"]
+readme = "README.md"
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+gpui.workspace = true
+gpui_util.workspace = true
+log.workspace = true
+raw-window-handle.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform_linux = { workspace = true, features = ["wayland"] }
+bytemuck = { workspace = true, features = ["derive"] }
+pollster.workspace = true
+rustix = { version = "1", features = ["fs", "event", "pipe"] }
+serde = { workspace = true, features = ["derive"] }
+thiserror.workspace = true
+# The lens draws on a subsurface of GPUI's own Wayland connection, which only libwayland can share.
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+wgpu = { workspace = true, features = ["std", "vulkan", "wgsl"] }
+x11rb = "0.13"
+# KWin's screenshots.
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+[dev-dependencies]
+gpui_platform = { workspace = true, features = ["wayland"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+naga = { version = "31.0.1", features = ["wgsl-in"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+async-channel = "2"
+windows = { workspace = true, features = [
+    "Foundation",
+    "Graphics",
+    "Graphics_Capture",
+    "Graphics_DirectX",
+    "Graphics_DirectX_Direct3D11",
+    "Graphics_Effects",
+    "System",
+    "UI_Composition",
+    "UI_Composition_Desktop",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct2D_Common",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_Graphics_DirectComposition",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_System_WinRT",
+    "Win32_System_WinRT_Composition",
+    "Win32_System_WinRT_Direct3D11",
+    "Win32_System_WinRT_Graphics_Capture",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-collections = "0.3"
+windows-core.workspace = true
+windows-numerics = "0.3"
