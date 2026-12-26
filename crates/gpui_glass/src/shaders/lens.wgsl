@@ -11,14 +11,16 @@ struct Params {
     radius: f32,
     scale: f32,
     bevel: f32,              // how far in the bevel curves, logical px; 0 for a clear panel
-    strength: f32,           // how far the very edge bends, logical px
+    bending: f32,            // how much it bends, 1 as made
     blur: f32,               // the blur's standard deviation, px
-    dispersion: f32,         // colour split, as a share of the bend
+    fringe: f32,             // how much its colours split where it bends, 1 as made
     capsule_blur: f32,       // the page capsule's own, px
     melted: f32,             // the drop: 0 solid, not here yet, to 1 glass
     capsule: vec4<f32>,      // x, y, width, height in window px; none has no height
     drop: vec4<f32>,         // the same, of the drop held over the capsule
-    petals: vec4<f32>,       // how many round the panel's middle, the first's angle, and their band, px
+    finish: vec4<f32>,       // how much light, shade and colour it has, 1 as made
+    petals: vec4<f32>,       // how many round the panel's middle, the first's angle, and their band, px;
+                             // none for a form of its own, which is `held`, bent as far in as petal.y
     petal: vec4<f32>,        // half the gap between two, their corners, the middle's radius, px, and
                              // how far the middle runs into them
     held: vec4<f32>,         // corners of the drop held over them, and how far it runs into them, px
@@ -73,6 +75,11 @@ fn blurred(px: vec2<f32>, blur: f32) -> vec3<f32> {
     return sum / total;
 }
 
+// How far the very edge of a soft bevel bends, logical px, and how much its colours split, as a share
+// of that.
+const STRENGTH: f32 = 34.0;
+const DISPERSION: f32 = 0.08;
+
 // The window's own shape: soft glass.
 fn soft_glass(p: vec2<f32>) -> vec4<f32> {
     let d = shape(p, params.outline, params.radius);
@@ -87,23 +94,23 @@ fn soft_glass(p: vec2<f32>) -> vec4<f32> {
     // from far in and most at the edge.
     let rim = 1.0 - clamp(-d / (params.bevel * params.scale), 0.0, 1.0);
     let bend = rim * rim;
-    let displacement = normal * bend * params.strength * params.scale;
+    let displacement = normal * bend * STRENGTH * params.bending * params.scale;
 
     let q = p + params.origin;
     var color: vec3<f32>;
-    color.r = blurred(q + displacement * (1.0 + params.dispersion), params.blur).r;
+    color.r = blurred(q + displacement * (1.0 + DISPERSION * params.fringe), params.blur).r;
     color.g = blurred(q + displacement, params.blur).g;
-    color.b = blurred(q + displacement * (1.0 - params.dispersion), params.blur).b;
+    color.b = blurred(q + displacement * (1.0 - DISPERSION * params.fringe), params.blur).b;
 
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    color = mix(vec3<f32>(luma), color, 1.35);
+    color = mix(vec3<f32>(luma), color, 1.35 * params.finish.z);
 
     // Light from above left: a soft bright rim, brighter where it faces the light, and a
     // darker inner rim on the far side for thickness.
     let light = normalize(vec2<f32>(-0.55, -0.85));
     let facing = clamp(dot(normal, light) * 0.5 + 0.5, 0.0, 1.0);
-    color += pow(rim, 6.0) * (0.10 + 0.35 * facing * facing);
-    color *= 1.0 - 0.15 * pow(rim, 3.0) * (1.0 - facing);
+    color += pow(rim, 6.0) * (0.10 + 0.35 * facing * facing) * params.finish.x;
+    color *= 1.0 - 0.15 * pow(rim, 3.0) * (1.0 - facing) * params.finish.y;
 
     return vec4<f32>(color * alpha, alpha);
 }
@@ -125,28 +132,28 @@ fn clear_face(p: vec2<f32>, d: f32, normal: vec2<f32>, radius: f32, blur: f32, h
     let alpha = clamp(0.5 - d, 0.0, 1.0);
     let rim = 1.0 - clamp(-d / (radius * 0.6), 0.0, 1.0);
     let bend = 1.0 - sqrt(max(1.0 - rim * rim, 0.0));
-    let displacement = -normal * bend * radius * 1.1;
+    let displacement = -normal * bend * radius * 1.1 * params.bending;
 
     let q = p + params.origin;
     var color = blurred(q + displacement, blur);
     if bend > 0.01 {
-        color.r = blurred(q + displacement * 0.95, blur).r;
-        color.b = blurred(q + displacement * 1.05, blur).b;
+        color.r = blurred(q + displacement * (1.0 - 0.05 * params.fringe), blur).r;
+        color.b = blurred(q + displacement * (1.0 + 0.05 * params.fringe), blur).b;
     }
 
     // The brighter it is behind, the more it is held down, so white icons read over white, and
     // smoke evens out what is left, so they read over text too. `held` is how much of both.
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    color = max(mix(vec3<f32>(luma), color, 1.15), vec3<f32>(0.0));
-    color *= mix(1.0, 0.8 / (1.0 + 0.45 * luma), held);
-    color = mix(color, vec3<f32>(0.17), 0.12 * held);
+    color = max(mix(vec3<f32>(luma), color, 1.15 * params.finish.z), vec3<f32>(0.0));
+    color *= mix(1.0, 0.8 / (1.0 + 0.45 * luma), held * params.finish.y);
+    color = mix(color, vec3<f32>(0.17), 0.12 * held * params.finish.y);
 
     // Lit from above: a hairline along the top and the bottom, giving way to shade at the ends.
     let inside = max(-d, 0.0) / params.scale;
     let hairline = 1.0 - smoothstep(0.3, 1.0, inside);
     let lit = normal.y * normal.y;
-    color *= 1.0 - 0.25 * hairline * (1.0 - lit);
-    let light = lit * (0.38 * hairline + 0.05 * exp(-inside / 2.0));
+    color *= 1.0 - 0.25 * hairline * (1.0 - lit) * params.finish.y;
+    let light = lit * (0.38 * hairline + 0.05 * exp(-inside / 2.0)) * params.finish.x;
     color = mix(color, vec3<f32>(1.0), light);
     return vec4<f32>(color * alpha, alpha);
 }
@@ -235,18 +242,24 @@ fn held(p: vec2<f32>) -> f32 {
 
 // Petals of glass round a round one, and the drop that runs into those it passes.
 fn floating(p: vec2<f32>) -> f32 {
-    var whole = length(p) - params.petal.z;
-    let width = 6.2831853 / params.petals.x;
-    let angle = atan2(p.x, -p.y) - params.petals.y;
-    let nearest = round(angle / width);
-    let off = angle - nearest * width;
-    let own = petal(turned(p, params.petals.y + nearest * width));
-    let next = petal(turned(p, params.petals.y + (nearest + sign(off)) * width));
-    whole = joined(min(own, next), whole, params.petal.w);
-    let far = length(p - params.held_round.xy) - params.held_round.z;
-    // Out of its reach, or deeper than any edge matters.
-    if params.held.x >= 3.0 && far <= whole + params.held.y && whole >= -30.0 * params.scale {
-        whole = joined(whole, held(p), params.held.y);
+    var whole: f32;
+    if params.petals.x < 1.0 {
+        // Without petals it is a form of its own.
+        whole = held(p);
+    } else {
+        whole = length(p) - params.petal.z;
+        let width = 6.2831853 / params.petals.x;
+        let angle = atan2(p.x, -p.y) - params.petals.y;
+        let nearest = round(angle / width);
+        let off = angle - nearest * width;
+        let own = petal(turned(p, params.petals.y + nearest * width));
+        let next = petal(turned(p, params.petals.y + (nearest + sign(off)) * width));
+        whole = joined(min(own, next), whole, params.petal.w);
+        let far = length(p - params.held_round.xy) - params.held_round.z;
+        // Out of its reach, or deeper than any edge matters.
+        if params.held.x >= 3.0 && far <= whole + params.held.y && whole >= -30.0 * params.scale {
+            whole = joined(whole, held(p), params.held.y);
+        }
     }
     return whole;
 }
@@ -261,7 +274,8 @@ fn petals(at: vec2<f32>) -> vec4<f32> {
     if d >= 0.5 {
         return vec4<f32>(0.0);
     }
-    let thick = 30.0 * params.scale;
+    let ring = params.petals.x >= 1.0;
+    let thick = select(params.petal.y, 30.0 * params.scale, ring);
     var normal = vec2<f32>(0.0, 1.0);
     if d > -thick * 0.6 {
         let x = vec2<f32>(1.0, 0.0);
@@ -273,7 +287,7 @@ fn petals(at: vec2<f32>) -> vec4<f32> {
     }
     // Darker than a panel, which GPUI fills under its words.
     let face = clear_face(at, d, normal, thick, params.blur, 1.0);
-    return vec4<f32>(face.rgb * 0.76, face.a);
+    return vec4<f32>(face.rgb * select(1.0, 1.0 - 0.24 * params.finish.y, ring), face.a);
 }
 
 // How much of what is round it the drop's edges show.
@@ -291,12 +305,12 @@ fn drop(p: vec2<f32>) -> vec4<f32> {
     let along = max(-d, 0.0) / radius;
     let lip = max(1.0 - along / 0.12, 0.0);
     let squeeze = smoothstep(0.0, 0.32, along) * (1.0 - smoothstep(0.36, 0.92, along));
-    let reach = outward(p, params.drop, radius) * radius * (SQUEEZE * squeeze - 0.15 * lip * lip);
+    let reach = outward(p, params.drop, radius) * radius * (SQUEEZE * squeeze - 0.15 * lip * lip) * params.bending;
     let blur = params.capsule_blur * mix(3.0, 0.5, params.melted);
     var color = under(p + reach, blur);
     if length(reach) > params.scale * 0.5 {
-        color.r = under(p + reach * 0.88, blur).r;
-        color.b = under(p + reach * 1.12, blur).b;
+        color.r = under(p + reach * (1.0 - 0.12 * params.fringe), blur).r;
+        color.b = under(p + reach * (1.0 + 0.12 * params.fringe), blur).b;
     }
     return vec4<f32>(color * alpha, alpha);
 }
@@ -313,7 +327,7 @@ fn over_pane(over: vec4<f32>, p: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    if params.petal.z > 0.0 {
+    if params.petal.z > 0.0 || params.held.x >= 3.0 {
         return over_pane(petals(frag.xy), frag.xy);
     }
     if params.bevel <= 0.0 {

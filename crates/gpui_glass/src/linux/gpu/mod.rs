@@ -10,12 +10,8 @@ use crate::linux::capture::Image;
 
 pub use self::paint::{Painter, Placed};
 
-/// The soft round bevel: how far in from the edge it curves and how far the very edge bends
-/// what is behind it, both in logical pixels (the Windows lens's values).
+/// How far in from the edge the soft round bevel curves, in logical pixels (the Windows lens's).
 const BEVEL: f32 = 36.0;
-const STRENGTH: f32 = 34.0;
-/// The colour split at the edge, as a share of the bend.
-const DISPERSION: f32 = 0.08;
 /// Mip levels of the screen read: enough for the blur's level and the taps around it.
 const MIPS: u32 = 6;
 /// The format of readings and of what the lens draws; not sRGB, as on Windows, so colours pass

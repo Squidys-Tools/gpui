@@ -1,6 +1,9 @@
 //! Glass for GPUI apps, in one place. [`Glass`] is GPUI's own: a lens over what the window has
 //! drawn under it. [`DesktopGlass`] is the glass behind a whole window, over whatever the desktop
-//! has there, bent, blurred and lit in any rounded shape, or in separate [`Petals`].
+//! has there, bent, blurred and lit in a rounded shape, or any other it is [`Cut`] to.
+//!
+//! A [`Look`] says how all of it looks, a [`Form`] gives it a shape, [`controls`] are made of it, and
+//! [`glide`] and [`petals`] move it.
 //!
 //! The window has to be transparent (`WindowBackgroundAppearance::Transparent`), and draws its tint
 //! and content over the glass itself. On Windows 11 the compositor blurs the desktop live and a
@@ -12,11 +15,16 @@
 #![cfg(any(target_os = "windows", target_os = "linux"))]
 
 mod area;
+pub mod controls;
+pub mod glide;
+mod look;
 #[cfg(target_os = "windows")]
 mod pace;
-mod petals;
+pub mod petals;
 #[cfg(target_os = "linux")]
 mod rows;
+pub mod shapes;
+mod spring;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -26,9 +34,8 @@ use linux as platform;
 #[path = "windows/mod.rs"]
 mod platform;
 
-use std::sync::RwLock;
-
-pub use self::petals::{Packed as PackedPetals, Petals};
+pub use self::look::{Blur, Look, look, set_look};
+pub use self::petals::{Packed as PackedCut, Petals};
 pub use self::platform::{A_FRAME_BEHIND, CapsuleShape, DesktopGlass, Shape};
 #[cfg(target_os = "linux")]
 pub use self::platform::{
@@ -37,8 +44,9 @@ pub use self::platform::{
     window_pictures,
 };
 #[cfg(target_os = "windows")]
-pub use self::platform::{ready_petals, snapshot};
-pub use gpui::Glass;
+pub use self::platform::{ready_cuts, snapshot};
+pub use self::shapes::{Cut, Form};
+pub use gpui::{Finish, Glass};
 
 /// A rectangle of the desktop, in physical pixels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,45 +96,4 @@ pub struct Bar {
     pub drop: Outline,
     /// How far the drop has melted from solid (0) to glass (1).
     pub melted: f32,
-}
-
-/// How much glass blurs what is behind it: standard deviations, in logical pixels.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub struct Blur {
-    /// A window's own shape.
-    pub window: f32,
-    /// A panel of clear glass ([`DesktopGlass::with_panel_lens`]).
-    pub panel: f32,
-    /// A [`Bar`].
-    pub capsule: f32,
-}
-
-impl Blur {
-    pub const CLEAR: Blur = Blur {
-        window: 4.0,
-        panel: 2.0,
-        capsule: 0.7,
-    };
-    pub const FROSTED: Blur = Blur {
-        window: 12.0,
-        panel: 12.0,
-        capsule: 6.0,
-    };
-
-    fn lens(self, panel: bool) -> f32 {
-        if panel { self.panel } else { self.window }
-    }
-}
-
-static BLUR: RwLock<Blur> = RwLock::new(Blur::CLEAR);
-
-/// Set how much every glass of the app blurs. Each takes it when it is next shaped.
-pub fn set_blur(blur: Blur) {
-    *BLUR
-        .write()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = blur;
-}
-
-fn blur() -> Blur {
-    *BLUR.read().unwrap_or_else(|poisoned| poisoned.into_inner())
 }

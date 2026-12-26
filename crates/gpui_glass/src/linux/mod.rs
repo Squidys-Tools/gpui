@@ -20,7 +20,7 @@ use gpui::{AnyWindowHandle, AsyncApp, Window};
 use self::blur::Blur;
 use self::lens::Lens;
 use self::link::{Link, Parent};
-use crate::{Bar, Kind, Outline, Petals, Place};
+use crate::{Bar, Cut, Kind, Outline, Place};
 
 /// What can go wrong reading the screen or drawing a lens. Either way the window is drawn denser.
 #[derive(Debug, thiserror::Error)]
@@ -69,8 +69,8 @@ struct Panes {
     failed: bool,
     /// The lens is up, and draws the bar's glass too.
     lensed: bool,
-    /// Separate petals in place of the panel, and what it was last shaped to.
-    petals: Option<Petals>,
+    /// What the panel is cut to, and what it was last shaped to.
+    cut: Option<Cut>,
     body: Option<Body>,
 }
 
@@ -100,9 +100,9 @@ impl Panes {
     ) {
         self.body = Some((origin, size, scale, outline, capsule, open));
         let wanted = self.lensed(outline, open);
-        let (panel, petals) = (self.panel, self.petals.as_ref());
+        let (panel, cut) = (self.panel, self.cut.as_ref());
         let lensed = self.lens.as_mut().is_some_and(|lens| {
-            let shown = wanted && lens.show(origin, size, scale, outline, capsule, panel, petals);
+            let shown = wanted && lens.show(origin, size, scale, outline, capsule, panel, cut);
             if !shown {
                 lens.hide();
             }
@@ -226,8 +226,8 @@ impl DesktopGlass {
         self.with(|panes| panes.bends()).unwrap_or(false)
     }
 
-    /// Whether the panel's glass can be separate petals ([`Shape::set_petals`]).
-    pub fn has_petals(&self) -> bool {
+    /// Whether the panel's glass can be cut ([`Shape::set_cut`]).
+    pub fn can_cut(&self) -> bool {
         (self.with(|panes| panes.panel && panes.bends() && !panes.failed)).unwrap_or(false)
     }
 
@@ -298,10 +298,10 @@ impl Shape {
         });
     }
 
-    /// Draw `petals` in the panel's place, if any.
-    pub fn set_petals(&self, petals: Option<Petals>, _cx: &mut gpui::App) {
+    /// Draw the panel's glass as `cut`, round the middle of its outline, or whole.
+    pub fn set_cut(&self, cut: Option<Cut>, _cx: &mut gpui::App) {
         self.next_frame(move |panes| {
-            panes.petals = petals;
+            panes.cut = cut;
             if let Some((origin, size, scale, outline, capsule, open)) = panes.body {
                 panes.set_body(origin, size, scale, outline, capsule, open);
             }

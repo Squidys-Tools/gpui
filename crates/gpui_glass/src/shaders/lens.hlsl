@@ -10,14 +10,16 @@ cbuffer Params : register(b0) {
     float radius;
     float scale;
     float bevel;         // how far in the bevel curves, logical px; 0 for a clear panel
-    float strength;      // how far the very edge bends, logical px
+    float bending;       // how much it bends, 1 as made
     float blur;          // the blur's standard deviation, px
-    float dispersion;    // colour split, as a share of the bend
+    float fringe;        // how much its colours split where it bends, 1 as made
     float capsule_blur;  // the page capsule's own, px
     float melted;        // the drop: 0 solid, not here yet, to 1 glass
     float4 capsule;      // x, y, width, height in window px; none has no height
     float4 drop;         // the same, of the drop held over the capsule
-    float4 petals;       // how many round the panel's middle, the first's angle, and their band, px
+    float4 finish;       // how much light, shade and colour it has, 1 as made
+    float4 petals;       // how many round the panel's middle, the first's angle, and their band, px;
+                         // none for a form of its own, which is `held`, bent as far in as petal.y
     float4 petal;        // half the gap between two, their corners, the middle's radius, px, and
                          // how far the middle runs into them
     float4 held;         // corners of the drop held over them, and how far it runs into them, px
@@ -69,6 +71,11 @@ float3 blurred(float2 px, float blur) {
     return sum / total;
 }
 
+// How far the very edge of a soft bevel bends, logical px, and how much its colours split, as a share
+// of that.
+static const float STRENGTH = 34.0;
+static const float DISPERSION = 0.08;
+
 // The window's own shape: soft glass.
 float4 soft_glass(float2 p) {
     float d = shape(p, outline, radius);
@@ -81,23 +88,23 @@ float4 soft_glass(float2 p) {
     // from far in and most at the edge.
     float rim = 1 - saturate(-d / (bevel * scale));
     float bend = rim * rim;
-    float2 displacement = normal * bend * strength * scale;
+    float2 displacement = normal * bend * STRENGTH * bending * scale;
 
     float2 q = p + origin;
     float3 color;
-    color.r = blurred(q + displacement * (1 + dispersion), blur).r;
+    color.r = blurred(q + displacement * (1 + DISPERSION * fringe), blur).r;
     color.g = blurred(q + displacement, blur).g;
-    color.b = blurred(q + displacement * (1 - dispersion), blur).b;
+    color.b = blurred(q + displacement * (1 - DISPERSION * fringe), blur).b;
 
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
-    color = lerp(luma, color, 1.35);
+    color = lerp(luma, color, 1.35 * finish.z);
 
     // Light from above left: a soft bright rim, brighter where it faces the light, and a
     // darker inner rim on the far side for thickness.
     float2 light = normalize(float2(-0.55, -0.85));
     float facing = saturate(dot(normal, light) * 0.5 + 0.5);
-    color += pow(rim, 6) * (0.10 + 0.35 * facing * facing);
-    color *= 1 - 0.15 * pow(rim, 3) * (1 - facing);
+    color += pow(rim, 6) * (0.10 + 0.35 * facing * facing) * finish.x;
+    color *= 1 - 0.15 * pow(rim, 3) * (1 - facing) * finish.y;
 
     return float4(color * alpha, alpha);
 }
@@ -110,28 +117,28 @@ float4 clear_face(float2 p, float d, float2 normal, float corner, float amount, 
     float alpha = saturate(0.5 - d);
     float rim = 1 - saturate(-d / (corner * 0.6));
     float bend = 1 - sqrt(max(1 - rim * rim, 0));
-    float2 displacement = -normal * bend * corner * 1.1;
+    float2 displacement = -normal * bend * corner * 1.1 * bending;
 
     float2 q = p + origin;
     float3 color = blurred(q + displacement, amount);
     if (bend > 0.01) {
-        color.r = blurred(q + displacement * 0.95, amount).r;
-        color.b = blurred(q + displacement * 1.05, amount).b;
+        color.r = blurred(q + displacement * (1 - 0.05 * fringe), amount).r;
+        color.b = blurred(q + displacement * (1 + 0.05 * fringe), amount).b;
     }
 
     // The brighter it is behind, the more it is held down, so white icons read over white, and
     // smoke evens out what is left, so they read over text too. `held` is how much of both.
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
-    color = max(lerp(luma, color, 1.15), 0);
-    color *= lerp(1, 0.8 / (1 + 0.45 * luma), held);
-    color = lerp(color, 0.17, 0.12 * held);
+    color = max(lerp(luma, color, 1.15 * finish.z), 0);
+    color *= lerp(1, 0.8 / (1 + 0.45 * luma), held * finish.y);
+    color = lerp(color, 0.17, 0.12 * held * finish.y);
 
     // Lit from above: a hairline along the top and the bottom, giving way to shade at the ends.
     float inside = max(-d, 0) / scale;
     float hairline = 1 - smoothstep(0.3, 1.0, inside);
     float lit = normal.y * normal.y;
-    color *= 1 - 0.25 * hairline * (1 - lit);
-    float light = lit * (0.38 * hairline + 0.05 * exp(-inside / 2));
+    color *= 1 - 0.25 * hairline * (1 - lit) * finish.y;
+    float light = lit * (0.38 * hairline + 0.05 * exp(-inside / 2)) * finish.x;
     color = lerp(color, 1, light);
     return float4(color * alpha, alpha);
 }
@@ -222,18 +229,24 @@ float held_shape(float2 p) {
 
 // Petals of glass round a round one, and the drop that runs into those it passes.
 float floating(float2 p) {
-    float whole = length(p) - petal.z;
-    float width = 6.2831853 / petals.x;
-    float angle = atan2(p.x, -p.y) - petals.y;
-    float nearest = round(angle / width);
-    float off = angle - nearest * width;
-    float own = petal_shape(turned(p, petals.y + nearest * width));
-    float next = petal_shape(turned(p, petals.y + (nearest + sign(off)) * width));
-    whole = joined(min(own, next), whole, petal.w);
-    float far = length(p - held_round.xy) - held_round.z;
-    // Out of its reach, or deeper than any edge matters.
-    if (held.x >= 3 && far <= whole + held.y && whole >= -30 * scale) {
-        whole = joined(whole, held_shape(p), held.y);
+    float whole;
+    if (petals.x < 1) {
+        // Without petals it is a form of its own.
+        whole = held_shape(p);
+    } else {
+        whole = length(p) - petal.z;
+        float width = 6.2831853 / petals.x;
+        float angle = atan2(p.x, -p.y) - petals.y;
+        float nearest = round(angle / width);
+        float off = angle - nearest * width;
+        float own = petal_shape(turned(p, petals.y + nearest * width));
+        float next = petal_shape(turned(p, petals.y + (nearest + sign(off)) * width));
+        whole = joined(min(own, next), whole, petal.w);
+        float far = length(p - held_round.xy) - held_round.z;
+        // Out of its reach, or deeper than any edge matters.
+        if (held.x >= 3 && far <= whole + held.y && whole >= -30 * scale) {
+            whole = joined(whole, held_shape(p), held.y);
+        }
     }
     return whole;
 }
@@ -244,7 +257,8 @@ float4 petal_glass(float2 at) {
     if (past && length(p) > max(petals.w, petal.z) + 24 * scale) return 0;
     float d = floating(p);
     if (d >= 0.5) return 0;
-    float thick = 30 * scale;
+    bool ring = petals.x >= 1;
+    float thick = ring ? 30 * scale : petal.y;
     float2 normal = float2(0, 1);
     if (d > -thick * 0.6) {
         float2 x = float2(1, 0);
@@ -255,7 +269,7 @@ float4 petal_glass(float2 at) {
     }
     // Darker than a panel, which GPUI fills under its words.
     float4 face = clear_face(at, d, normal, thick, blur, 1);
-    return float4(face.rgb * 0.76, face.a);
+    return float4(face.rgb * (ring ? 1 - 0.24 * finish.y : 1), face.a);
 }
 
 // How much of what is round it the drop's edges show.
@@ -272,12 +286,12 @@ float4 drop_glass(float2 p) {
     float along = max(-d, 0) / corner;
     float lip = max(1 - along / 0.12, 0);
     float squeeze = smoothstep(0, 0.32, along) * (1 - smoothstep(0.36, 0.92, along));
-    float2 reach = outward(p, drop, corner) * corner * (SQUEEZE * squeeze - 0.15 * lip * lip);
+    float2 reach = outward(p, drop, corner) * corner * (SQUEEZE * squeeze - 0.15 * lip * lip) * bending;
     float amount = capsule_blur * lerp(3, 0.5, melted);
     float3 color = under(p + reach, amount);
     if (length(reach) > scale * 0.5) {
-        color.r = under(p + reach * 0.88, amount).r;
-        color.b = under(p + reach * 1.12, amount).b;
+        color.r = under(p + reach * (1 - 0.12 * fringe), amount).r;
+        color.b = under(p + reach * (1 + 0.12 * fringe), amount).b;
     }
     return float4(color * alpha, alpha);
 }

@@ -3,7 +3,7 @@
 //! `scripts/check-glass-linux.sh`), where a missing GPU or display is a failure.
 #![cfg(target_os = "linux")]
 
-use gpui_glass::{Blur, Gpu, Outline, Petals, Placed, capture::Image};
+use gpui_glass::{Cut, Finish, Form, Gpu, Look, Outline, Petals, Placed, capture::Image};
 
 /// `out` from the centre at `angle`, clockwise from the top.
 fn polar(out: f32, angle: f32) -> (f32, f32) {
@@ -63,13 +63,14 @@ fn placed() -> Placed {
             height: 210.0,
             radius: 30.0,
         },
-        blur: Blur::CLEAR.window,
+        blur: Look::CLEAR.blur.window,
         panel: false,
         capsule: Outline::default(),
-        capsule_blur: Blur::CLEAR.capsule,
+        capsule_blur: Look::CLEAR.blur.capsule,
         drop: Outline::default(),
         melted: 0.0,
-        petals: None,
+        cut: None,
+        finish: Finish::MADE,
     }
 }
 
@@ -136,7 +137,7 @@ fn stripes_behind_are_blurred_and_saturated_colour_survives() {
         |x, _| if (x / 6) % 2 == 0 { [0; 3] } else { [255; 3] },
     );
     let source = gpu.source(&stripes).unwrap();
-    let contrast = |blur: Blur| {
+    let contrast = |blur: gpui_glass::Blur| {
         let placed = Placed {
             blur: blur.window,
             ..placed()
@@ -146,10 +147,10 @@ fn stripes_behind_are_blurred_and_saturated_colour_survives() {
         f32::from(row.iter().max().copied().unwrap() - row.iter().min().copied().unwrap()) / 255.0
     };
     // The Windows lens keeps 0.21 of 6 px stripes; the same blur here.
-    let clear = contrast(Blur::CLEAR);
+    let clear = contrast(Look::CLEAR.blur);
     assert!(clear < 0.4, "contrast {clear}");
     // Frosted keeps well under half of that.
-    let frosted = contrast(Blur::FROSTED);
+    let frosted = contrast(Look::FROSTED.blur);
     assert!(frosted < clear / 2.0, "frosted {frosted}, clear {clear}");
 
     let red = gpu
@@ -217,7 +218,7 @@ fn a_panel_is_the_capsules_clear_glass_in_its_own_outline() {
             height: 140.0,
             radius: 26.0,
         },
-        blur: Blur::CLEAR.panel,
+        blur: Look::CLEAR.blur.panel,
         panel: true,
         ..placed()
     };
@@ -251,7 +252,8 @@ fn a_drop_held_over_the_capsule_shows_its_edge_and_what_is_past_it() {
     let held = Placed {
         drop: outline(170.0, 97.0, 60.0, 38.0),
         melted: 1.0,
-        petals: None,
+        cut: None,
+        finish: Finish::MADE,
         ..resting
     };
     let at = |placed: Placed, x: u32, y: u32| pixel(&gpu.render(&source, placed).unwrap(), x, y);
@@ -296,9 +298,9 @@ fn petals_stand_apart_and_a_passing_drop_runs_into_them() {
                 height: 300.0,
                 radius: 150.0,
             },
-            blur: Blur::CLEAR.panel,
+            blur: Look::CLEAR.blur.panel,
             panel: true,
-            petals: Some(petals.packed(1.0)),
+            cut: Some(petals.packed(1.0)),
             ..placed()
         };
         let lens = gpu.render(&source, placed).unwrap();
@@ -320,4 +322,64 @@ fn petals_stand_apart_and_a_passing_drop_runs_into_them() {
         ..petals(17.0, true)
     };
     assert_eq!(alpha(drawn_in, between(99.0)), 255);
+}
+
+#[test]
+fn a_panel_can_be_cut_to_any_form() {
+    let Some(gpu) = gpu() else { return };
+    let source = gpu.source(&solid(400, 400, [90, 90, 90])).unwrap();
+    let cut = |form: Form| {
+        let placed = Placed {
+            origin: (50, 50),
+            size: (300, 300),
+            outline: Outline {
+                x: 0.0,
+                y: 0.0,
+                width: 300.0,
+                height: 300.0,
+                radius: 0.0,
+            },
+            panel: true,
+            cut: Some(Cut::from(form).packed(1.0)),
+            ..placed()
+        };
+        gpu.render(&source, placed).unwrap()
+    };
+    let alpha = |lens: &Image, x: u32, y: u32| pixel(lens, x, y)[3];
+    let heart = cut(Form::heart(240.0));
+    // The middle, the notch at the top, and beside the tip.
+    assert_eq!(alpha(&heart, 150, 150), 255);
+    assert_eq!(alpha(&heart, 150, 50), 0);
+    assert_eq!(alpha(&heart, 90, 240), 0);
+    let ring = cut(Form::circle(200.0));
+    assert_eq!(alpha(&ring, 150, 52), 255);
+    assert_eq!(alpha(&ring, 150, 48), 0);
+}
+
+#[test]
+fn a_finish_changes_how_much_it_bends_lights_and_colours() {
+    let Some(gpu) = gpu() else { return };
+    let draw = |image: &Image, finish: Finish| {
+        let placed = Placed { finish, ..placed() };
+        gpu.render(&gpu.source(image).unwrap(), placed).unwrap()
+    };
+    // White left of the window, black under it.
+    let beside = filled(600, 300, |x, _| if x < 100 { [255; 3] } else { [0; 3] });
+    let dark = Finish {
+        light: 0.0,
+        ..Finish::MADE
+    };
+    let straight = Finish { bend: 0.0, ..dark };
+    let (bent, flat) = (draw(&beside, dark), draw(&beside, straight));
+    let near = |image: &Image| pixel(image, 9, 60)[1];
+    assert!(near(&bent) > 60, "{}", near(&bent));
+    assert!(near(&flat) < 20, "{}", near(&flat));
+
+    let grey = Finish {
+        color: 0.0,
+        ..Finish::MADE
+    };
+    let blue = solid(600, 300, [200, 80, 40]);
+    let [b, g, r, _] = pixel(&draw(&blue, grey), 200, 80);
+    assert!(b.abs_diff(g) <= 1 && g.abs_diff(r) <= 1, "{b} {g} {r}");
 }

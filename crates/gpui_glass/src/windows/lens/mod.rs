@@ -21,14 +21,14 @@ use windows::Win32::Foundation::HWND;
 pub(super) use self::capture::park as park_mirror;
 pub use self::capture::snapshot;
 use self::capture::{Capture, Mirror, failed};
-pub use self::draw::ready_petals;
+pub use self::draw::ready_cuts;
 use self::draw::{Painter, Source};
 use super::live::Shared;
-use crate::Rect;
 use crate::area::{around, hanging, holds};
 use crate::pace::Pace;
 use crate::petals::Packed;
-use crate::{Bar, Outline, Petals};
+use crate::{Bar, Cut, Outline};
+use crate::{Finish, Rect};
 use gpui_util::ResultExt as _;
 
 /// Room around a floating window in what its lens reads, logical pixels: moves within it only
@@ -59,8 +59,8 @@ struct Inner {
     /// GPUI can run a frame in the middle and ask again; that waits here for the running call.
     wanted: Cell<Wanted>,
     panel: Cell<bool>,
-    /// Separate petals in a panel's place, from the next [`Lens::show`].
-    petals: RefCell<Option<Petals>>,
+    /// What a panel is cut to, from the next [`Lens::show`].
+    cut: RefCell<Option<Cut>>,
     /// The last show failed, so the compositor glass should show instead.
     failed: Cell<bool>,
     shown: Cell<bool>,
@@ -87,10 +87,11 @@ struct Placed {
     capsule: Bar,
     /// Clear glass as the page capsule's, not the soft bevel.
     panel: bool,
-    petals: Option<Packed>,
-    /// The *Glass* setting's blur, logical pixels, and the capsule's.
+    cut: Option<Packed>,
+    /// The look's blur, logical pixels, and its bar's.
     blur: f32,
     capsule_blur: f32,
+    finish: Finish,
 }
 
 struct State {
@@ -144,7 +145,7 @@ impl Lens {
             holder,
             wanted: Cell::new(applied),
             panel: Cell::new(false),
-            petals: RefCell::new(None),
+            cut: RefCell::new(None),
             failed: Cell::new(false),
             shown: Cell::new(false),
             frozen: Cell::new(false),
@@ -199,6 +200,7 @@ impl Lens {
         if self.0.frozen.get() {
             return false;
         }
+        let look = crate::look();
         let placed = Placed {
             origin,
             size,
@@ -206,9 +208,10 @@ impl Lens {
             outline,
             capsule,
             panel: self.0.panel.get(),
-            petals: self.packed(scale),
-            blur: crate::blur().lens(self.0.panel.get()),
-            capsule_blur: crate::blur().capsule,
+            cut: self.packed(scale),
+            blur: look.blur.lens(self.0.panel.get()),
+            capsule_blur: look.blur.capsule,
+            finish: look.finish,
         };
         self.ask(|wanted| wanted.placed = Some(placed));
         !self.0.failed.get()
@@ -219,26 +222,26 @@ impl Lens {
         self.0.panel.set(true);
     }
 
-    /// Whether a panel's glass can be separate petals: not where the compositor glass stands in.
-    pub(super) fn has_petals(&self) -> bool {
+    /// Whether a panel's glass can be cut: not where the compositor glass stands in.
+    pub(super) fn can_cut(&self) -> bool {
         self.0.panel.get() && !self.0.failed.get() && !self.0.frozen.get()
     }
 
-    pub(super) fn set_petals(&self, petals: Option<Petals>) {
-        self.0.petals.replace(petals);
+    pub(super) fn set_cut(&self, cut: Option<Cut>) {
+        self.0.cut.replace(cut);
     }
 
-    /// Draw the petals last set, if the lens is up.
-    pub(super) fn draw_petals(&self) {
+    /// Draw it as last cut, if the lens is up.
+    pub(super) fn draw_cut(&self) {
         self.ask(|wanted| {
             if let Some(placed) = &mut wanted.placed {
-                placed.petals = self.packed(placed.scale);
+                placed.cut = self.packed(placed.scale);
             }
         });
     }
 
     fn packed(&self, scale: f32) -> Option<Packed> {
-        (self.0.petals.borrow().as_ref()).map(|petals| petals.packed(scale))
+        (self.0.cut.borrow().as_ref()).map(|cut| cut.packed(scale))
     }
 
     /// Whether it is asked for and can draw.

@@ -16,6 +16,50 @@ const HALO: f32 = 10.0;
 /// The most corners an outline has; the shaders' array is this long.
 const CORNERS: usize = 64;
 
+/// How glass treats what shows through it. Each is a share of how it is made, 1 for that and 0 for
+/// none, and most past 2 is drawn as 2.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finish {
+    /// How far its edges bend what is behind them, at most 1.4.
+    pub bend: f32,
+    /// How much colours split where it bends.
+    pub fringe: f32,
+    /// How lit its rim is.
+    pub light: f32,
+    /// How much its thickness, its smoke and its shadow darken.
+    pub shade: f32,
+    /// How vivid colours behind it are, 0 for grey.
+    pub color: f32,
+}
+
+impl Finish {
+    /// Glass as it is made.
+    pub const MADE: Self = Self {
+        bend: 1.0,
+        fringe: 1.0,
+        light: 1.0,
+        shade: 1.0,
+        color: 1.0,
+    };
+
+    /// Within what the shaders draw well.
+    pub fn limited(self) -> Self {
+        Self {
+            bend: self.bend.clamp(0.0, 1.4),
+            fringe: self.fringe.clamp(0.0, 2.0),
+            light: self.light.clamp(0.0, 2.0),
+            shade: self.shade.clamp(0.0, 2.0),
+            color: self.color.clamp(0.0, 2.0),
+        }
+    }
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self::MADE
+    }
+}
+
 /// The look of a glass. As made it is a clear pill with nothing of its own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Glass {
@@ -26,6 +70,7 @@ pub struct Glass {
     frost: f32,
     squeeze: f32,
     opacity: f32,
+    finish: Finish,
 }
 
 impl Default for Glass {
@@ -38,6 +83,7 @@ impl Default for Glass {
             frost: 0.0,
             squeeze: 0.0,
             opacity: 1.0,
+            finish: Finish::MADE,
         }
     }
 }
@@ -99,6 +145,12 @@ impl Glass {
         self.opacity = opacity;
         self
     }
+
+    /// How it bends, lights and shades what is behind it.
+    pub fn finish(mut self, finish: Finish) -> Self {
+        self.finish = finish;
+        self
+    }
 }
 
 impl IntoElement for Glass {
@@ -130,8 +182,12 @@ pub struct PaintedGlass {
 
 /// What a renderer's glass shader takes, laid out as its uniforms are: the shape, the copy's place
 /// in the frame and its size, the tint, then squeeze, scale, frost and opacity, then the corner
-/// radius, how many corners the outline has and how much it magnifies, then those corners.
-pub type GlassParams = [f32; 20 + 2 * CORNERS];
+/// radius, how many corners the outline has, how much it magnifies and its [`Finish`]'s fringe, then
+/// the rest of that, then those corners.
+pub type GlassParams = [f32; HEAD + 2 * CORNERS];
+
+/// What comes before the corners.
+const HEAD: usize = 24;
 
 /// A part of a frame, in whole device pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -192,8 +248,9 @@ impl PaintedGlass {
         let (width, height) = (size.width.0, size.height.0);
         let radius = self.glass.corner_radius.scale(self.scale).0;
         let tint = Rgba::from(self.glass.tint);
-        let mut params = [0.0; 20 + 2 * CORNERS];
-        params[..20].copy_from_slice(&[
+        let finish = self.glass.finish.limited();
+        let mut params = [0.0; HEAD + 2 * CORNERS];
+        params[..HEAD].copy_from_slice(&[
             origin.x.0,
             origin.y.0,
             width,
@@ -213,9 +270,13 @@ impl PaintedGlass {
             radius.min(width.min(height) / 2.0).max(1.0),
             self.outline.len() as f32,
             self.glass.magnify,
-            0.0,
+            finish.fringe,
+            finish.bend,
+            finish.light,
+            finish.shade,
+            finish.color,
         ]);
-        for (slot, corner) in params[20..].chunks_exact_mut(2).zip(self.outline.iter()) {
+        for (slot, corner) in params[HEAD..].chunks_exact_mut(2).zip(self.outline.iter()) {
             slot[0] = corner.x.0;
             slot[1] = corner.y.0;
         }

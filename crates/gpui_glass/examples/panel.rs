@@ -1,5 +1,5 @@
-//! A panel of glass over the desktop, with a drop of glass over its own text. A click
-//! closes it.
+//! A panel of glass over the desktop, with a drop of glass over its own text, and controls that change
+//! how all of it looks. Escape closes it.
 //!
 //! Usage: `cargo run -p gpui_glass --example panel`, on Windows 11 or a wlroots-style Wayland
 //! compositor (Sway, Hyprland, COSMIC).
@@ -15,28 +15,31 @@ fn main() {
 }
 
 #[cfg(any(target_os = "windows", target_os = "linux"))]
+mod desktop;
+
+#[cfg(any(target_os = "windows", target_os = "linux"))]
 mod example {
     use gpui::{
-        App, Bounds, Context, Pixels, Window, WindowBackgroundAppearance, WindowBounds, WindowKind,
-        WindowOptions, div, point, prelude::*, px, rgba, size, white,
+        Bounds, Context, FocusHandle, KeyDownEvent, Pixels, SharedString, Window, div, point,
+        prelude::*, px, rgba, size, white,
     };
-    use gpui_glass::{Bar, DesktopGlass, Glass, Kind, Outline, Place, Rect};
+    use gpui_glass::controls::{Track, slider, switch};
+    use gpui_glass::{Bar, DesktopGlass, Finish, Kind, Look, Outline, Rect, look, set_look};
+
+    use crate::desktop;
 
     const RADIUS: f32 = 32.0;
 
     struct Panel {
         glass: Option<DesktopGlass>,
+        still: Rect,
+        scale: f32,
+        focus: FocusHandle,
     }
 
     impl Panel {
         fn new(at: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-            let (display, scale) = display(window, cx);
-            let still = physical(at, scale);
-            let place = Place {
-                display: display.unwrap_or(still),
-                scale,
-                still: Some(still),
-            };
+            let (place, still) = desktop::place(at, window, cx);
             let glass = DesktopGlass::new(window, Kind::Live, place, cx)
                 .map(|glass| {
                     let reach = (f32::from(at.size.width), f32::from(at.size.height));
@@ -44,8 +47,21 @@ mod example {
                 })
                 .inspect_err(|why| eprintln!("no glass: {why}"))
                 .ok();
-            // Shaped from a task and never inside a draw: on Windows it may move the lens's window.
-            if let Some(shape) = glass.as_ref().map(DesktopGlass::shape) {
+            let panel = Self {
+                glass,
+                still,
+                scale: place.scale,
+                focus: cx.focus_handle(),
+            };
+            panel.focus.focus(window, cx);
+            panel.shape(cx);
+            panel
+        }
+
+        /// From a task and never inside a draw: on Windows it may move the lens's window.
+        fn shape(&self, cx: &mut Context<Self>) {
+            let (still, scale) = (self.still, self.scale);
+            if let Some(shape) = self.glass.as_ref().map(DesktopGlass::shape) {
                 cx.spawn(async move |_, _| {
                     let size = (still.right - still.left, still.bottom - still.top);
                     let outline = Outline {
@@ -60,102 +76,105 @@ mod example {
                 })
                 .detach();
             }
-            Self { glass }
+        }
+
+        fn restyle(&self, look: Look, cx: &mut Context<Self>) {
+            set_look(look);
+            self.shape(cx);
+        }
+
+        /// A slider for one share of the look's finish, up to twice what it is made with.
+        fn share(
+            &self,
+            name: &'static str,
+            share: fn(&mut Finish) -> &mut f32,
+            cx: &mut Context<Self>,
+        ) -> impl IntoElement + use<> {
+            let value = *share(&mut look().finish) / 2.0;
+            let track = Track {
+                thickness: 4.0,
+                fill: rgba(0xffffffd9),
+                knob: true,
+            };
+            let set = cx.listener(move |panel, value: &f32, _, cx| {
+                let mut look = look();
+                *share(&mut look.finish) = value * 2.0;
+                panel.restyle(look, cx);
+            });
+            let slider = slider(name, value, 150.0, track, move |value, window, cx| {
+                set(&value, window, cx);
+            });
+            row(name).child(slider)
         }
     }
 
     impl Render for Panel {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             // With nothing to soften what is behind, a denser tint keeps the text readable.
             let bare = (self.glass.as_ref()).is_none_or(|glass| glass.is_bare(true));
+            let tint = look().tint(rgba(0x00000040));
+            let flip = cx.listener(|panel, frosted: &bool, _, cx| {
+                let kind = if *frosted { Look::FROSTED } else { Look::CLEAR };
+                let finish = look().finish;
+                panel.restyle(Look { finish, ..kind }, cx);
+            });
+            let frosted = look().density > 0.0;
             div()
                 .id("panel")
+                .track_focus(&self.focus)
+                .on_key_down(|event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" {
+                        cx.quit();
+                    }
+                })
                 .size_full()
                 .relative()
                 .rounded(px(RADIUS))
-                .bg(rgba(if bare { 0x202024f0 } else { 0x00000040 }))
+                .bg(if bare { rgba(0x202024f0) } else { tint })
                 .p_6()
                 .text_color(white())
-                .text_xl()
-                .child("Glass over the desktop,")
-                .child(div().child("and a drop of it over this text."))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xl()
+                        .child("Glass over the desktop,")
+                        .child(div().child("and a drop of it over this text.")),
+                )
+                .child(
+                    row("Frosted").child(switch("frosted", frosted, move |on, window, cx| {
+                        flip(&on, window, cx)
+                    })),
+                )
+                .child(self.share("Bend", |finish| &mut finish.bend, cx))
+                .child(self.share("Light", |finish| &mut finish.light, cx))
+                .child(self.share("Shade", |finish| &mut finish.shade, cx))
+                .child(self.share("Colour", |finish| &mut finish.color, cx))
                 .child(
                     div()
                         .absolute()
                         .left(px(150.0))
                         .top(px(28.0))
                         .size(px(76.0))
-                        .child(Glass::default().magnify(1.4)),
+                        .child(look().glass().magnify(1.4)),
                 )
-                .on_click(|_, _, cx| cx.quit())
         }
     }
 
-    fn physical(bounds: Bounds<Pixels>, scale: f32) -> Rect {
-        let px = |v: Pixels| (f32::from(v) * scale).round() as i32;
-        Rect {
-            left: px(bounds.left()),
-            top: px(bounds.top()),
-            right: px(bounds.right()),
-            bottom: px(bounds.bottom()),
-        }
-    }
-
-    /// The first display and its scale.
-    #[cfg(target_os = "windows")]
-    fn display(window: &Window, cx: &App) -> (Option<Rect>, f32) {
-        let scale = window.scale_factor();
-        let bounds = cx.primary_display().map(|display| display.bounds());
-        (bounds.map(|bounds| physical(bounds, scale)), scale)
-    }
-
-    /// The same, from the compositor: a window on Wayland learns its scale only once it shows.
-    #[cfg(target_os = "linux")]
-    fn display(window: &Window, _: &App) -> (Option<Rect>, f32) {
-        let displays = gpui_glass::capture::displays().unwrap_or_default();
-        (displays.first()).map_or((None, window.scale_factor()), |display| {
-            (Some(display.area), display.scale)
-        })
-    }
-
-    #[cfg(target_os = "windows")]
-    fn kind(_: Bounds<Pixels>) -> WindowKind {
-        WindowKind::PopUp
-    }
-
-    /// A layer surface, since only its place is known to the app.
-    #[cfg(target_os = "linux")]
-    fn kind(at: Bounds<Pixels>) -> WindowKind {
-        use gpui::layer_shell::{Anchor, Layer, LayerShellOptions};
-        WindowKind::LayerShell(LayerShellOptions {
-            namespace: "glass".into(),
-            layer: Layer::Overlay,
-            anchor: Anchor::TOP | Anchor::LEFT,
-            margin: Some((at.top(), px(0.0), px(0.0), at.left())),
-            ..Default::default()
-        })
+    fn row(name: impl Into<SharedString>) -> gpui::Div {
+        div()
+            .flex()
+            .justify_between()
+            .items_center()
+            .text_sm()
+            .child(name.into())
     }
 
     pub(crate) fn main() {
-        gpui_platform::application().run(|cx: &mut App| {
-            let at = Bounds::new(point(px(240.0), px(160.0)), size(px(460.0), px(200.0)));
-            let options = WindowOptions {
-                titlebar: None,
-                window_bounds: Some(WindowBounds::Windowed(at)),
-                window_background: WindowBackgroundAppearance::Transparent,
-                kind: kind(at),
-                ..Default::default()
-            };
-            let opened = cx.open_window(options, move |window, cx| {
-                cx.new(|cx| Panel::new(at, window, cx))
-            });
-            cx.spawn(async move |cx| {
-                if let Err(why) = opened.await {
-                    eprintln!("no window: {why}");
-                    cx.update(|cx| cx.quit());
-                }
-            })
-            .detach();
+        let at = Bounds::new(point(px(240.0), px(160.0)), size(px(460.0), px(250.0)));
+        desktop::open(at, move |window, cx| {
+            cx.new(|cx| Panel::new(at, window, cx))
         });
     }
 }

@@ -155,7 +155,8 @@ impl HostShape {
     }
 }
 
-/// The host backdrop through a colour matrix that saturates it by [`SATURATION`]. Falls back to
+/// The host backdrop through a colour matrix that saturates it by [`SATURATION`] and the look
+/// when it is made. Falls back to
 /// the plain backdrop if the compositor turns the effect down, since glass beats none.
 fn saturated(compositor: &Compositor) -> windows::core::Result<CompositionBrush> {
     let backdrop: CompositionBrush = compositor.CreateHostBackdropBrush()?.cast()?;
@@ -165,7 +166,10 @@ fn saturated(compositor: &Compositor) -> windows::core::Result<CompositionBrush>
             id: CLSID_D2D1_COLOR_MATRIX,
             // Matrix, alpha mode, clamp output: every property, in Direct2D's order.
             properties: vec![
-                PropertyValue::CreateSingleArray(&saturation_matrix(SATURATION))?.cast()?,
+                PropertyValue::CreateSingleArray(&saturation_matrix(
+                    SATURATION * crate::look().finish.limited().color,
+                ))?
+                .cast()?,
                 PropertyValue::CreateUInt32(ALPHA_PREMULTIPLIED)?.cast()?,
                 PropertyValue::CreateBoolean(true)?.cast()?,
             ],
