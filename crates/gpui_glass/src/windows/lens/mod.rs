@@ -361,6 +361,7 @@ impl State {
             // is behind it, with nothing of ours over it but what the window drew folded.
             self.read_screen(placed)?;
         } else if let Holder::Floating { .. } = self.holder
+            && self.applied.live
             && self.capture.is_none()
             && !self.start_pending
         {
