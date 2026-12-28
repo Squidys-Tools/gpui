@@ -75,6 +75,9 @@ float3 blurred(float2 px, float blur) {
 // of that.
 static const float STRENGTH = 34.0;
 static const float DISPERSION = 0.08;
+// The brightest soft glass shows what is behind it, so white text reads over a white window. What is
+// well under it shows as it is.
+static const float BRIGHTEST = 0.3;
 
 // The window's own shape: soft glass.
 float4 soft_glass(float2 p) {
@@ -98,6 +101,8 @@ float4 soft_glass(float2 p) {
 
     float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
     color = lerp(luma, color, 1.35 * finish.z);
+    float over = luma * luma / (BRIGHTEST * BRIGHTEST);
+    color *= lerp(1, pow(1 + over * over, -0.25), finish.y);
 
     // Light from above left: a soft bright rim, brighter where it faces the light, and a
     // darker inner rim on the far side for thickness.

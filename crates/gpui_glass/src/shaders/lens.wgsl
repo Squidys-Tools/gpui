@@ -79,6 +79,9 @@ fn blurred(px: vec2<f32>, blur: f32) -> vec3<f32> {
 // of that.
 const STRENGTH: f32 = 34.0;
 const DISPERSION: f32 = 0.08;
+// The brightest soft glass shows what is behind it, so white text reads over a white window. What is
+// well under it shows as it is.
+const BRIGHTEST: f32 = 0.3;
 
 // The window's own shape: soft glass.
 fn soft_glass(p: vec2<f32>) -> vec4<f32> {
@@ -104,6 +107,8 @@ fn soft_glass(p: vec2<f32>) -> vec4<f32> {
 
     let luma = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
     color = mix(vec3<f32>(luma), color, 1.35 * params.finish.z);
+    let over = luma * luma / (BRIGHTEST * BRIGHTEST);
+    color *= mix(1.0, pow(1.0 + over * over, -0.25), params.finish.y);
 
     // Light from above left: a soft bright rim, brighter where it faces the light, and a
     // darker inner rim on the far side for thickness.
