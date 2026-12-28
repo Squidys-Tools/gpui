@@ -71,6 +71,12 @@ struct Inner {
     state: RefCell<State>,
 }
 
+impl Drop for Inner {
+    fn drop(&mut self) {
+        window::destroy(self.window);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Wanted {
     placed: Option<Placed>,
@@ -167,20 +173,24 @@ impl Lens {
                 frames,
             }),
         }));
-        let handle = lens.clone();
+        // Weakly, so that the lens goes with its window; its end of the channel ends the task.
+        let handle = Rc::downgrade(&lens.0);
         cx.spawn(async move |_| {
             while woken.recv().await.is_ok() {
+                let Some(lens) = handle.upgrade().map(Lens) else {
+                    return;
+                };
                 // Busy: a frame is skipped, and the next one comes soon. A start waits for the
                 // call that is busy, which wakes this again.
                 let mut refused = false;
-                if let Ok(mut state) = handle.0.state.try_borrow_mut() {
+                if let Ok(mut state) = lens.0.state.try_borrow_mut() {
                     refused = !state.start_pending();
                     state.follow_screen();
                 }
                 if refused {
-                    handle.give_way();
+                    lens.give_way();
                 }
-                handle.settle();
+                lens.settle();
             }
         })
         .detach();

@@ -9,7 +9,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, RegisterClassW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, IsWindow, RegisterClassW,
     SET_WINDOW_POS_FLAGS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
     SWP_SHOWWINDOW, SetWindowPos, WM_NCHITTEST, WNDCLASSW, WS_CHILD, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
@@ -72,8 +72,11 @@ pub(super) fn create(parent: Option<HWND>) -> windows::core::Result<HWND> {
     }
 }
 
+/// Destroy the lens's window, unless it went with the parent it is a child of.
 pub(super) fn destroy(window: HWND) {
-    unsafe { DestroyWindow(window) }.log_err();
+    if unsafe { IsWindow(Some(window)) }.as_bool() {
+        unsafe { DestroyWindow(window) }.log_err();
+    }
 }
 
 /// Just under `owner`, wherever it is in the topmost band, with a region of the shape
